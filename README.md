@@ -6,9 +6,9 @@ Free forever, no account required. Part of the [OnQue](https://onque.io) free to
 
 ## Download
 
-Current version: **1.6.0**
+Current version: **1.15.0**
 
-- **Windows:** [slidequeue-setup-win-1.6.0.exe](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.6.0/slidequeue-setup-win-1.6.0.exe)
+- **Windows:** [slidequeue-setup-win-1.15.0.exe](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.15.0/slidequeue-setup-win-1.15.0.exe)
 
 All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueue/releases).
 
