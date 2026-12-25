@@ -2,7 +2,7 @@
 
 Presentation playlist and switcher for live shows. Queue PowerPoint, PDF, and Google Slides: one live at a time, on the output you choose.
 
-Free forever, no account required. Part of the [OnQue](https://onque.io) free tools.
+Free and open source, no account required. Part of the [OnQue](https://onque.io) free tools.
 
 ## Download
 
@@ -18,6 +18,7 @@ All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueu
 - Drives PowerPoint, PDF and Google Slides on the monitor you choose, with global hotkeys
 - Touch web remote with live slide numbers, from any phone or browser on your network
 - Control several SlideQueue machines from one remote, one at a time or all at once
+- A presenter screen for PDF with notes, and every deck remembers its presenter view
 
 ## Help and contact
 
