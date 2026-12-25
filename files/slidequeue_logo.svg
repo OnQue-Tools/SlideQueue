@@ -1,0 +1,30 @@
+<svg width="800" height="320" viewBox="0 0 800 320" xmlns="http://www.w3.org/2000/svg">
+  <title>SlideQueue logo</title>
+
+  <!-- ICON GROUP (left side) -->
+  <g transform="translate(40, 70)">
+    <!-- back slide -->
+    <rect x="40" y="20" width="160" height="100" rx="10" fill="#c7c7d4" opacity="0.6"/>
+    <!-- middle slide -->
+    <rect x="20" y="10" width="160" height="100" rx="10" fill="#4a4e8c"/>
+    <!-- front slide -->
+    <rect x="0"  y="0"  width="160" height="100" rx="10" fill="#1a1a2e"/>
+    <!-- subtle content lines on front -->
+    <rect x="16" y="18" width="64"  height="6" rx="3" fill="#ffffff" opacity="0.18"/>
+    <rect x="16" y="30" width="100" height="5" rx="2.5" fill="#ffffff" opacity="0.10"/>
+    <!-- play triangle -->
+    <polygon points="58,42 92,60 58,78" fill="#e63946"/>
+    <!-- queue dots -->
+    <circle cx="180" cy="42" r="5" fill="#e63946"/>
+    <circle cx="180" cy="58" r="5" fill="#4a4e8c" opacity="0.7"/>
+    <circle cx="180" cy="74" r="5" fill="#4a4e8c" opacity="0.4"/>
+  </g>
+
+  <!-- WORDMARK (right of icon) -->
+  <text x="290" y="170" font-family="Georgia, serif" font-size="64" font-weight="700"
+        fill="#1a1a2e" letter-spacing="-1">Slide<tspan fill="#e63946">Queue</tspan></text>
+
+  <!-- TAGLINE -->
+  <text x="290" y="205" font-family="Georgia, serif" font-size="16" fill="#6b7280"
+        letter-spacing="4">PRESENTATION PLAYLIST MANAGER</text>
+</svg>

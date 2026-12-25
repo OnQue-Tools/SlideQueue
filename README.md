@@ -1,0 +1,81 @@
+# SlideQueue
+
+Presentation playlist and switcher for live shows. Queue PowerPoint, PDF, and Google Slides: one live at a time, on the output you choose.
+
+Free forever, no account required. Part of the [OnQue](https://onque.io) free tools.
+
+## Download
+
+Current version: **1.6.0**
+
+- **Windows:** [slidequeue-setup-win-1.6.0.exe](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.6.0/slidequeue-setup-win-1.6.0.exe)
+
+All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueue/releases).
+
+## What it does
+
+- Ordered queue: arm any item to go live instantly
+- Drives PowerPoint, PDF and Google Slides on the monitor you choose, with global hotkeys
+- Touch web remote with live slide numbers, from any phone or browser on your network
+- Control several SlideQueue machines from one remote, one at a time or all at once
+
+## Help and contact
+
+More about the tools: <https://onque.io/#free-tools>
+
+Contact: <support@onque.io>
+
+This repository holds the source and, under Releases, the installers. What changed in each version is in [CHANGES.md](CHANGES.md).
+
+## Run from source
+
+Windows 10 or 11 and Python 3.14. PowerPoint is needed for PowerPoint decks, Google Chrome for web decks.
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python legacy\main.py
+```
+
+## Build the installer
+
+Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and PyInstaller (`pip install pyinstaller`).
+
+```
+.venv\Scripts\python build_installer.py
+```
+
+The installer is written to `installer_output\`. Code signing is optional and described at the top of
+`build_installer.py`.
+
+## Tests
+
+The tests are plain scripts, one per area. None of them starts PowerPoint or Chrome.
+
+```
+.venv\Scripts\python legacy\test_holding.py
+```
+
+## Licence
+
+Copyright © 2026 OnQue
+
+SlideQueue is free software: you can redistribute it and/or modify it under the terms of the GNU Affero
+General Public License, version 3, as published by the Free Software Foundation. It is distributed in the
+hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+or FITNESS FOR A PARTICULAR PURPOSE. The full text is in [LICENSE](LICENSE).
+
+The Companion module in `companion-module-slidequeue` is under the MIT licence, as its `package.json` says.
+
+## Third-party software
+
+SlideQueue uses, among others, [PyMuPDF](https://pymupdf.io) (GNU AGPL 3.0) and
+[undetected-chromedriver](https://github.com/ultrafunkamsterdam/undetected-chromedriver) (GNU GPL 3.0).
+
+SlideQueue does not include NDI. NDI output uses the NDI runtime installed on the PC: NDI Tools has it, and
+NDI also offers the runtime alone (<http://ndi.link/NDIRedistV6>). Both are free. Without it everything else
+works and the NDI page of Settings says what to install. NDI® is a registered trademark of Vizrt NDI AB.
+More about NDI: <https://ndi.video>.
+
+Every build writes the complete list, with each package's licence text, to `files\open_source_notices.txt`.
+In the app it is under Settings > About > Open-source notices.

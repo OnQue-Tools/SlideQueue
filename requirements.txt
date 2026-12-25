@@ -1,0 +1,16 @@
+pywin32
+keyboard
+pymupdf
+opencv-python
+tkinterdnd2
+Pillow
+pystray
+customtkinter
+selenium
+webdriver-manager
+undetected-chromedriver
+# NDI output (per-monitor screen capture published as NDI senders)
+dxcam
+cyndilib
+pyaudiowpatch
+numpy

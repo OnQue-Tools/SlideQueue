@@ -1,0 +1,26 @@
+{
+	"name": "slidequeue",
+	"version": "1.0.1",
+	"description": "Bitfocus Companion module for OnQue SlideQueue",
+	"main": "dist/main.js",
+	"type": "module",
+	"private": true,
+	"license": "MIT",
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc -p tsconfig.json",
+		"test": "node --test \"test/*.test.ts\"",
+		"package": "node scripts/package.mjs"
+	},
+	"engines": {
+		"node": "^22.8"
+	},
+	"dependencies": {
+		"@companion-module/base": "1.14.1"
+	},
+	"devDependencies": {
+		"@companion-module/tools": "2.9.1",
+		"@types/node": "22.20.5",
+		"typescript": "5.9.3"
+	}
+}

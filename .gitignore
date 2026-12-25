@@ -1,0 +1,15 @@
+.venv/
+build/
+dist/
+installer_output/
+backup_*/
+__pycache__/
+*.pyc
+*.log
+companion-module-slidequeue/node_modules/
+companion-module-slidequeue/pkg/
+companion-module-slidequeue/dist/
+*.tgz
+.superpowers/
+
+files/open_source_notices.txt
