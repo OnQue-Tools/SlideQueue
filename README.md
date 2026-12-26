@@ -24,7 +24,9 @@ All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueu
 - Drives PowerPoint, PDF and Google Slides on the monitor you choose, with global hotkeys
 - Touch web remote with live slide numbers, from any phone or browser on your network
 - Control several SlideQueue machines from one remote, one at a time or all at once
-- A presenter screen for PDF with notes, and every deck remembers its presenter view
+- A presenter screen for PDF with notes
+- Save presenter view: a PowerPoint, PDF or Google Slides deck reopens with the presenter layout you saved
+  (on a Mac: PowerPoint and PDF for now), from SlideQueue, its web remote or a Stream Deck button
 - On a Mac: Keynote files too, in Keynote
 
 ## Stream Deck control (Bitfocus Companion)

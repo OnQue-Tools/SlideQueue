@@ -6,7 +6,7 @@ slide count on a button, and a button that saves the presenter view of the deck 
 
 - **File:** [`onque-slidequeue-2.1.0.tgz`](https://github.com/OnQue-Tools/SlideQueue/raw/main/companion/onque-slidequeue-2.1.0.tgz) (module 2.1.0)
 - **For:** SlideQueue 1.17.0 (Windows and Mac) and Companion 4.3 or newer
-- **SHA-256:** `98e1602a9be46555e8721955e2bdba2d1eb6acc12f4ebc9fe037acbbf1e46d32`
+- **SHA-256:** `a39448508a44954bc2ab810bc3d111dee0da98258bf863de2ad03e8561ba6849`
 
 ## Import it in Companion
 
@@ -35,8 +35,10 @@ The ready-made button is under **Presets**, **Presenter view**. It reads `SAVE V
 on air: dark with `–` when there is nothing to save, blue `NOT SAVED`, green `SAVED`, and red `FAILED`
 for a few seconds when SlideQueue refused or could not save (the reason is in the connection's log).
 
-SlideQueue decides which decks have a view to save, the same as for its own Save view button. The
-button needs SlideQueue 1.11.0 or newer.
+The button is not tied to one program: it saves the presenter view of whatever deck is on air, and
+SlideQueue answers when that kind of deck has no view it can save. In SlideQueue 1.17.0 that covers
+PowerPoint, PDF and Google Slides decks on Windows, and PowerPoint and PDF decks on a Mac. When a later
+SlideQueue saves more kinds of deck, the same button saves them too. It needs SlideQueue 1.11.0 or newer.
 
 ## Source
 
