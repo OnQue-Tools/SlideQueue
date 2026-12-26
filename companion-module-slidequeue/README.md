@@ -1,7 +1,7 @@
 # OnQue: SlideQueue module for Bitfocus Companion
 
 > **Looking for the module to install?** It is in [`../companion`](../companion). This folder holds the
-> earlier 1.0.1 source (module id `slidequeue`, for Companion 4.2). The current module, 2.0.0, has its source at
+> earlier 1.0.1 source (module id `slidequeue`, for Companion 4.2). The current module, 2.1.0, has its source at
 > [OnQue-Tools/companion-module-onque-slidequeue](https://github.com/OnQue-Tools/companion-module-onque-slidequeue).
 
 Stream Deck control of SlideQueue: slide count, next/previous slide, next deck, one arm button per
