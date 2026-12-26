@@ -6,10 +6,10 @@ Free and open source, no account required. Part of the [OnQue](https://onque.io)
 
 ## Download
 
-Current version: **1.17.0**
+Current version: **1.16.0**
 
-- **Windows:** [slidequeue-setup-win-1.17.0.exe](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.17.0/slidequeue-setup-win-1.17.0.exe)
-- **macOS** (Apple silicon, macOS 26 or newer): [slidequeue-mac-arm64-1.17.0.dmg](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.17.0/slidequeue-mac-arm64-1.17.0.dmg)
+- **Windows:** [slidequeue-setup-win-1.16.0.exe](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.16.0/slidequeue-setup-win-1.16.0.exe)
+- **macOS** (Apple silicon, macOS 26 or newer): [slidequeue-mac-arm64-1.16.0.dmg](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.16.0/slidequeue-mac-arm64-1.16.0.dmg)
 
 The Mac version is new in 1.16.0. It is signed but not notarised by Apple, so macOS blocks it the first
 time. Open it once, then go to **System Settings > Privacy & Security**, scroll down to Security and click
@@ -32,8 +32,9 @@ All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueu
 ## Stream Deck control (Bitfocus Companion)
 
 SlideQueue has a module for [Bitfocus Companion](https://bitfocus.io/companion): next and previous slide,
-go to a slide, next deck, one arm button per deck, disarm, the slide count on a button, and a button that
-saves the presenter view of the deck on air (the same as **Save view**, without opening SlideQueue).
+go to a slide, next deck, one arm button per deck, disarm, the slide count on a button, a button that
+saves the presenter view of the deck on air (the same as **Save view**, without opening SlideQueue), and a
+**Work alone** button for a show on a main and a backup machine.
 
 Download [`onque-slidequeue-2.1.0.tgz`](https://github.com/OnQue-Tools/SlideQueue/raw/main/companion/onque-slidequeue-2.1.0.tgz),
 then in Companion open **Modules**, click **Import module package** and pick the file. The full steps are

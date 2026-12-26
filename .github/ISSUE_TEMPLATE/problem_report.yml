@@ -31,7 +31,7 @@ body:
   attributes:
     label: SlideQueue version
     description: The number shown in About SlideQueue.
-    placeholder: 1.17.0
+    placeholder: 1.16.0
   validations:
     required: true
 - type: dropdown

@@ -2,11 +2,11 @@
 
 Control SlideQueue from a Stream Deck with [Bitfocus Companion](https://bitfocus.io/companion): next and
 previous slide, go to a slide, next deck, one arm button per deck (named, red while live), disarm, the
-slide count on a button, and a button that saves the presenter view of the deck on air.
+slide count on a button, a button that saves the presenter view of the deck on air, and a Work alone button.
 
 - **File:** [`onque-slidequeue-2.1.0.tgz`](https://github.com/OnQue-Tools/SlideQueue/raw/main/companion/onque-slidequeue-2.1.0.tgz) (module 2.1.0)
-- **For:** SlideQueue 1.17.0 (Windows and Mac) and Companion 4.3 or newer
-- **SHA-256:** `a39448508a44954bc2ab810bc3d111dee0da98258bf863de2ad03e8561ba6849`
+- **For:** SlideQueue 1.16.0 (Windows and Mac) and Companion 4.3 or newer
+- **SHA-256:** `0babe1b8593c79ffb08e9ea35a6ad040a61c30904571f0b0caf20f592d4a2c9c`
 
 ## Import it in Companion
 
@@ -36,9 +36,20 @@ on air: dark with `–` when there is nothing to save, blue `NOT SAVED`, green `
 for a few seconds when SlideQueue refused or could not save (the reason is in the connection's log).
 
 The button is not tied to one program: it saves the presenter view of whatever deck is on air, and
-SlideQueue answers when that kind of deck has no view it can save. In SlideQueue 1.17.0 that covers
-PowerPoint, PDF and Google Slides decks on Windows, and PowerPoint and PDF decks on a Mac. When a later
+SlideQueue answers when that kind of deck has no view it can save. In SlideQueue 1.16.0 that covers
+PowerPoint, Google Slides and PDF decks on Windows and on a Mac, and Keynote decks on a Mac. When a later
 SlideQueue saves more kinds of deck, the same button saves them too. It needs SlideQueue 1.11.0 or newer.
+
+## The Work alone button
+
+New in module 2.1.0, for a show on a main and a backup machine (SlideQueue 1.16.0 and newer). While a
+SlideQueue **works alone**, other SlideQueue machines cannot drive it and it drives none: a main that is
+half alive cannot move the backup that took over. Its own window, clicker, web remote and these Companion
+buttons go on working, and switching it changes nothing on air.
+
+The ready-made button reads `WORK ALONE` with `ALONE` or `LINKED` under it and is amber while the machine
+works alone. An older SlideQueue has no such switch: the press is refused and the connection's log names
+the version it needs.
 
 ## Source
 
