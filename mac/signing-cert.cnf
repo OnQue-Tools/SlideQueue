@@ -1,0 +1,13 @@
+# The self-made code-signing certificate "OnQue Mac Build" (used by mac_dev.sh identity and
+# mac/make_signing_identity.sh). build_mac.py signs with this name.
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = OnQue Mac Build
+O = OnQue
+[ext]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning

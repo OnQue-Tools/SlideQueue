@@ -30,6 +30,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.environ.get("SQ_PLAYER_DIR", HERE), os.path.dirname(HERE)]
+DECKS = os.path.join(os.path.abspath(os.sep), "decks")     # C:\decks on Windows, /decks on the Mac
 
 from playlist import Playlist  # noqa: E402
 
@@ -47,7 +48,7 @@ def names(pl):
 
 def add_all(pl, files):
     for f in files:
-        pl.add(os.path.join(r"C:\decks", f))
+        pl.add(os.path.join(DECKS, f))
     return names(pl)
 
 
@@ -110,9 +111,9 @@ from sq_core import CommandCore  # noqa: E402
 pl = Playlist()
 core = CommandCore(pl, lambda fn: fn(), open_item=lambda it: None, close_current=lambda: None,
                    slide=lambda a, n: None)
-core.add(r"C:\decks\2 Keynote.pptx")
-core.add(r"C:\decks\3 Panel.pptx")
-res = core.add(r"C:\decks\1 Welcome.pptx")
+core.add(os.path.join(DECKS, "2 Keynote.pptx"))
+core.add(os.path.join(DECKS, "3 Panel.pptx"))
+res = core.add(os.path.join(DECKS, "1 Welcome.pptx"))
 check("6. CommandCore.add reports where the deck landed", res.get("index") == 0, f"{res}")
 
 # 7

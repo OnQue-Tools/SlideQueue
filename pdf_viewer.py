@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import time
 import math
+import sys
 import tkinter as tk
 import tkinter.font as tkfont
 import unicodedata
@@ -286,6 +287,10 @@ class PDFViewer:
             except Exception:
                 pass
             return
+        if sys.platform == "darwin":
+            # macOS: topmost still sits under the menu bar every screen shows; go above it
+            from mac_window import raise_above_menu_bar
+            raise_above_menu_bar("SlideQueue — PDF")
         win.lift()
         win.focus_force()
 

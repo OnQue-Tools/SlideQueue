@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import os
 import re
+import sys
 from typing import Optional
 
 
@@ -34,15 +35,20 @@ def deck_number_order(name: str) -> Optional[tuple]:
 # address in it is shown. A link is then a file like any other: named, copied, deleted, cued by name.
 DECK_TYPES = {".pptx": "pptx", ".ppt": "pptx", ".pdf": "pdf", ".html": "html", ".htm": "html", ".url": "link"}
 DECK_EXTS = tuple(DECK_TYPES)
+KEY_EXT = ".key"                                 # Keynote: a deck on a Mac only
 
 _KEPT_OUT_NAMES = ("desktop.ini", "thumbs.db")
 _KEPT_OUT_ENDS = (".uploading", ".importing", ".staged", ".crdownload", ".part", ".partial", ".download", ".tmp")
 
 
-def file_type(path: str) -> str:
+def file_type(path: str, platform: str = sys.platform) -> str:
     """"pptx", "pdf", "html" or "link" for a deck; "other" for any other file (a video, a picture): it
-    can be kept in the room folder, but is never queued or shown."""
-    return DECK_TYPES.get(os.path.splitext(path)[1].lower(), "other")
+    can be kept in the room folder, but is never queued or shown. A Keynote deck (a .key file, or in
+    Keynote's older format a folder named "….key") is "key" on a Mac and "other" anywhere else."""
+    ext = os.path.splitext(path.rstrip("/\\"))[1].lower()
+    if ext == KEY_EXT:
+        return "key" if platform == "darwin" else "other"
+    return DECK_TYPES.get(ext, "other")
 
 
 def kept_out(name: str) -> bool:
@@ -76,7 +82,7 @@ _id_counter = itertools.count(1)
 class PlaylistItem:
     """Represents a single entry in the queue (PPTX path, PDF path, or URL)."""
 
-    def __init__(self, path_or_url: str, source: str = "manual") -> None:
+    def __init__(self, path_or_url: str, source: str = "manual", platform: str = sys.platform) -> None:
         self.id: int = next(_id_counter)   # stable identity for remote addressing
         self.path_or_url = path_or_url
         self.label: str = ""
@@ -86,8 +92,8 @@ class PlaylistItem:
             self.display_name = path_or_url
             self.item_type = "url"
         else:
-            self.display_name = os.path.basename(path_or_url)
-            self.item_type = file_type(path_or_url)
+            self.display_name = os.path.basename(path_or_url.rstrip("/\\"))   # a "….key/" package folder too
+            self.item_type = file_type(path_or_url, platform)
 
 
         self.source = source
@@ -135,7 +141,8 @@ class PlaylistItem:
 class Playlist:
     """Ordered list of PlaylistItems with a tracked current index."""
 
-    def __init__(self) -> None:
+    def __init__(self, platform: str = sys.platform) -> None:
+        self._platform = platform                   # decides what is a deck here (.key: on a Mac only)
         self._items: list[PlaylistItem] = []
         self._current_index: int = -1
 
@@ -167,7 +174,7 @@ class Playlist:
         arrive in (uploads finish in any order; Windows lists "10" before "2"). It never goes
         in front of the current deck, so Next still reaches it. Anything else goes to the end.
         """
-        item = PlaylistItem(path_or_url, source=source)
+        item = PlaylistItem(path_or_url, source=source, platform=self._platform)
         self._items.insert(self._slot_for(item), item)
         return item
 

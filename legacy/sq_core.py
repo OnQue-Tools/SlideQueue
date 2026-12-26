@@ -24,12 +24,15 @@ Threading contract
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import unicodedata
 from typing import Callable, Optional
 
 import web_decks
+from file_types import KEY_NEEDS_MAC, is_playable, item_type_for
+from machine_id import platform_name
 from playlist import DeckState, Playlist, PlaylistItem, name_order
 
 
@@ -79,6 +82,7 @@ class CommandCore:
         views=None,
         save_view: Optional[Callable[[str], None]] = None,
         notes_open: Callable[[], bool] = lambda: False,
+        platform: str = sys.platform,
     ) -> None:
         self._notes_open = notes_open    # → player.notes_open(): Google's notes window is open for the deck on air
         # Each deck keeps its Presenter View (1.11.0, see deck_views.py). Both are None where there is no
@@ -112,6 +116,7 @@ class CommandCore:
         self._room_control = room_control    # → Room Control mode is on (OnQue Room Control drives this PC)
         self._room = room                    # → {"key", "name"}: the room Room Control put this PC in ("" = none)
         self._version = version or ""        # this SlideQueue's version, reported in /status
+        self._platform = platform            # decides which decks play here (.key: Mac only)
 
         # id of the item that is LIVE or LOADING (None if the output is idle)
         self._active_id: Optional[int] = None
@@ -331,6 +336,7 @@ class CommandCore:
             "holding": self._holding_info(),
             "display": self._display_info(),
             "can_save_view": not self._save_view_refusal(),
+            "platform": platform_name(self._platform),
             "ts": _now_ms(),
         }
 
@@ -403,7 +409,17 @@ class CommandCore:
             # 1.13.0, a PDF: SlideQueue's own presenter screen, {"split", "notes", "text"} when saved, else
             # None (the screen then opens at its defaults).
             return views.pdf_view(item.display_name)
-        if item.item_type != "pptx" or not views.any_saved(self._file_names()):
+        if item.item_type != "pptx":
+            return None
+        if self._platform == "darwin":
+            # 1.17.0, PowerPoint for Mac: {"split", "notes", "zoom"} for a deck saved on a Mac. Once one deck
+            # in the queue has one, every other gets {} (PowerPoint keeps the last show's view for the next:
+            # the player puts back the one it found). A view saved on a PC is a pair of registry values and
+            # a text level: not used here, as a Mac's is not used on a PC.
+            if not views.any_mac(self._file_names()):
+                return None
+            return views.mac_view(item.display_name) or {}
+        if not views.any_saved(self._file_names()):
             return None
         return views.view_for(item.display_name)
 
@@ -585,7 +601,7 @@ class CommandCore:
             else:
                 self._pl.remove(self._pl.index_of_id(item.id))
         from playlist import file_type
-        if not found and in_view and file_type(new) != "other":
+        if not found and in_view and file_type(new, self._platform) != "other":
             self._pl.add(new, source="folder")
         self.log(source, f"moved {os.path.basename(old)} to {os.path.basename(os.path.dirname(new))}")
         self._publish_state()
@@ -626,7 +642,8 @@ class CommandCore:
         if item.item_type == "other":
             return {"ok": False, "error": CANT_SHOW.format(name=item.display_name)}
         # A folder item whose file vanished must never be launched.
-        if not item.is_url and not os.path.isfile(item.path_or_url):
+        on_disk = os.path.exists if item.item_type == "key" else os.path.isfile   # a .key may be a folder
+        if not item.is_url and not on_disk(item.path_or_url):
             item.file_missing = True
             self._publish_state()
             return {"ok": False, "error": f"file missing: {item.display_name}"}
@@ -750,6 +767,10 @@ class CommandCore:
             provenance: str = "manual") -> dict:
         if not path_or_url:
             return {"ok": False, "error": "empty path"}
+        is_url = path_or_url.startswith(("http://", "https://"))
+        if not is_url and item_type_for(path_or_url) == "key" and not is_playable("key", self._platform):
+            self.log(source, f"refused {os.path.basename(path_or_url.rstrip('/'))}: {KEY_NEEDS_MAC}", level="error")
+            return {"ok": False, "error": KEY_NEEDS_MAC}
         item = self._pl.add(path_or_url, source=provenance)    # numbered decks line up by number
         self.log(source, f"added {item.name}")
         self._publish_state()
@@ -837,7 +858,7 @@ class CommandCore:
             self._publish_state()
         elif kind == "view_saved":                       # 1.11.0: the player's answer to save_view
             name, text, error = str(event.get("name") or ""), event.get("text"), str(event.get("error") or "")
-            web, pdf = event.get("web"), event.get("pdf")
+            web, pdf, mac = event.get("web"), event.get("pdf"), event.get("mac")
             for it in self._pl.items:                    # a pasted address is filed under the deck's id
                 if it.is_url and self._view_name(it) == name:
                     name_shown = it.name
@@ -854,6 +875,10 @@ class CommandCore:
                 if self._views is not None:
                     self._views.put_pdf(name, float(pdf["split"]), pdf.get("notes"), pdf.get("text"))
                 self.log("system", f"view saved: {name_shown}")
+            elif isinstance(mac, dict):                  # 1.17.0, PowerPoint for Mac: read at the press
+                if self._views is not None:
+                    self._views.put_mac(name, float(mac["split"]), float(mac["notes"]), mac.get("zoom"))
+                self.log("system", f"view saved: {name_shown}")
             elif text is None:
                 self.log("system", f"view saved: {name} (panes only, kept when the deck comes off air)")
             else:
@@ -869,6 +894,8 @@ class CommandCore:
                     self._ui_slide(slide)
                 except Exception:
                     pass
+        elif kind == "notice":                     # the player has something the operator should know
+            self.log("player", str(event.get("message", "")), level="warn")
 
     # ==================================================================
     # Watch-folder callbacks (already marshalled onto the main thread)

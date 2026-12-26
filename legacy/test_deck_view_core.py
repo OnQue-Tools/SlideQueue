@@ -67,7 +67,7 @@ def path(name):
 
 class Rig:
     def __init__(self, presenter_view=True, folder=None, scanned=True, folder_ok=True, watch="W:/watch",
-                 notes_open=True):
+                 notes_open=True, platform="win32"):
         self.notes_open = notes_open
         self.data, self.clock = {}, [1000.0]
         self.store = deck_views.Store(self.data, lambda: None, now=lambda: self.clock[0])
@@ -80,7 +80,8 @@ class Rig:
             display=lambda: {"presenter_view": self.presenter_view},
             folder_provider=lambda: list(self.folder), folder_scanned=lambda: self.scanned,
             folder_ok=lambda: self.folder_ok, watch_folder=lambda: self.watch,
-            views=self.store, save_view=self.calls.append, notes_open=lambda: self.notes_open)
+            views=self.store, save_view=self.calls.append, notes_open=lambda: self.notes_open,
+            platform=platform)
 
     def add(self, *names):
         for n in names:
@@ -387,6 +388,46 @@ def test_d2_save_view_on_a_pdf():
     r.core.on_player_event({"type": "view_saved", "name": "Deck.pdf", "text": None, "error": "",
                             "pdf": {"split": 0.7}})                          # a PDF without comments
     assert r.store.pdf_view("Deck.pdf")["split"] == 0.7
+
+
+def test_m1_on_a_mac_a_powerpoint_deck_gets_the_view_saved_on_a_mac():
+    """1.17.0: PowerPoint for Mac. A saved deck gets its view; once one deck in the queue has one, every other
+    PowerPoint deck gets an empty view, which the player reads as "PowerPoint as it was found"."""
+    r = Rig(platform="darwin")
+    a, b = r.add("A.pptx", "B.pptx")
+    assert r.core.view_for(a) is None and r.core.view_for(b) is None
+    r.store.put_mac("A.pptx", 0.49, 0.28, 133)
+    assert r.core.view_for(a) == {"split": 0.49, "notes": 0.28, "zoom": 133}, r.core.view_for(a)
+    assert r.core.view_for(b) == {}, r.core.view_for(b)
+    assert {e["display_name"]: e["view_saved"] for e in r.core.status()["queue"]} == {"A.pptx": True, "B.pptx": False}
+    r.presenter_view = False
+    assert r.core.view_for(a) is None
+
+
+def test_m2_a_view_saved_on_the_other_system_is_not_used():
+    r = Rig(platform="darwin")
+    a, b = r.add("A.pptx", "B.pptx")
+    r.store.put_panes("A.pptx", "0.78", "0.62")                          # saved on a PC: registry values
+    r.store.put_text("A.pptx", 5)
+    assert r.core.view_for(a) is None and r.core.view_for(b) is None, (r.core.view_for(a), r.core.view_for(b))
+    w = Rig()                                                       # a PC, the settings file from a Mac
+    a, b = w.add("A.pptx", "B.pptx")
+    w.store.put_mac("A.pptx", 0.49, 0.28, 133)
+    assert w.core.view_for(a) is None and w.core.view_for(b) is None, (w.core.view_for(a), w.core.view_for(b))
+
+
+def test_m3_save_view_on_a_mac_stores_what_the_player_read():
+    r = Rig(platform="darwin")
+    r.add("A.pptx")
+    r.go_live("A.pptx")
+    assert r.core.status()["can_save_view"] is True
+    assert r.core.save_view().get("ok") and r.calls == ["A.pptx"], r.calls
+    r.core.on_player_event({"type": "view_saved", "name": "A.pptx", "text": None, "error": "",
+                            "mac": {"split": 0.4917, "notes": 0.2838, "zoom": 133}})
+    assert r.store.mac_view("A.pptx") == {"split": 0.4917, "notes": 0.2838, "zoom": 133}, r.store.mac_view("A.pptx")
+    assert r.core.status()["queue"][0]["view_saved"] is True
+    assert "view saved: A.pptx" in r.messages(), r.messages()
+    assert r.core.view_for(r.item("A.pptx")) == {"split": 0.4917, "notes": 0.2838, "zoom": 133}
 
 
 def main() -> int:

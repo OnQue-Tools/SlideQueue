@@ -215,6 +215,47 @@ def test_w4_a_pdfs_view_is_kept_and_does_not_mix_with_the_others():
     assert bad.pdf_view("a.pdf") is None and bad.pdf_view("b.pdf") == {"split": 0.4}
 
 
+def test_m1_a_mac_powerpoint_view_is_kept_and_given_back():
+    """1.17.0, PowerPoint on a Mac: each divider as its share of the way it can go, the notes zoom in per cent
+    (all three are read off Presenter View at the press of Save)."""
+    s, saves = store({})
+    assert s.mac_view("Talk.pptx") is None
+    s.put_mac("Talk.pptx", 0.49167, 0.28378, 133)
+    assert s.mac_view("talk.PPTX") == {"split": 0.4917, "notes": 0.2838, "zoom": 133} and len(saves) == 1
+    s.put_mac("Talk.pptx", 1.4, -0.2, 5000)                      # a divider at its end; a zoom never seen
+    assert s.mac_view("Talk.pptx") == {"split": 1.0, "notes": 0.0, "zoom": deck_views.MAC_ZOOM_MAX}
+
+
+def test_m2_a_mac_view_and_a_windows_view_do_not_mix():
+    s, _ = store({})
+    s.put_mac("Talk.pptx", 0.5, 0.3, 100)
+    assert s.view_for("Talk.pptx") == deck_views.default_view()  # Windows PowerPoint's parts: none saved here
+    assert not s.any_saved(["Talk.pptx"]), "a Mac save switched Windows PowerPoint's default view on"
+    assert s.any_mac(["Other.pptx", "Talk.pptx"]) and not s.any_mac(["Other.pptx"])
+    assert s.web_view("Talk.pptx") is None and s.pdf_view("Talk.pptx") is None
+    assert s.get("Talk.pptx") is not None                        # it is a saved view all the same (the mark)
+    s.put_text("Win.pptx", 7)
+    assert not s.any_mac(["Win.pptx"]) and s.mac_view("Win.pptx") is None
+
+
+def test_m4_a_mac_view_without_the_notes_size_keeps_the_dividers():
+    # a PowerPoint whose two notes buttons do not say their size: the dividers are still worth keeping, and
+    # a size saved before is not given back as if it were this press's
+    store = deck_views.Store({}, lambda: None)
+    store.put_mac("A.pptx", 0.5, 0.3, 200)
+    store.put_mac("A.pptx", 0.6, 0.4, None)
+    assert store.mac_view("A.pptx") == {"split": 0.6, "notes": 0.4}, store.mac_view("A.pptx")
+
+def test_m3_bad_mac_values_in_the_settings_file_are_not_used():
+    data = {"a.pptx": {"mac_split": "0.5", "mac_notes": 2.0, "mac_zoom": True},
+            "b.pptx": {"mac_split": 0.4, "mac_notes": -0.1, "mac_zoom": 100.0},
+            "c.pptx": {"mac_split": 0.0, "mac_notes": 1.0, "mac_zoom": 150}}
+    s, _ = store(data)
+    assert s.mac_view("a.pptx") is None and s.mac_view("b.pptx") == {"split": 0.4}
+    assert s.mac_view("c.pptx") == {"split": 0.0, "notes": 1.0, "zoom": 150}     # a divider may sit at an end
+    assert not s.any_mac(["a.pptx"])
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     fails = 0

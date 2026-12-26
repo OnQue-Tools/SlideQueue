@@ -262,6 +262,7 @@ def test_status_has_room_control_fields():
         assert res["watch_folder"] == os.path.abspath(s.dir), res["watch_folder"]
         assert res["room_control"] is False, res["room_control"]
         assert res["version"] == VERSION, res["version"]
+        assert res["platform"] == THIS_SYSTEM, res.get("platform")
         ev = read_first_event(s.port)
         assert ev["type"] == "state" and ev["watch_folder"] == os.path.abspath(s.dir), ev
         assert ev["room_control"] is False and ev["version"] == VERSION, ev
@@ -336,12 +337,21 @@ def closed_port() -> int:
     return port
 
 
+THIS_SYSTEM = "mac" if sys.platform == "darwin" else "windows"
+
+
+def test_platform_name():
+    from machine_id import platform_name
+    assert platform_name("darwin") == "mac"
+    assert platform_name("win32") == "windows"
+
+
 def test_beacon_on_lan_has_flags():
     b = make_fleet(8760, rc=True, auth=True)._beacon()
     assert isinstance(b, bytes), b
     msg = json.loads(b.decode("utf-8"))
     assert msg == {"sq": 1, "id": "pc-a", "name": "אולם א · Main", "port": 8760, "auth": True,
-                   "lan": True, "rc": True, "v": VERSION}, msg
+                   "lan": True, "rc": True, "v": VERSION, "platform": THIS_SYSTEM}, msg
     msg = json.loads(make_fleet(9000, rc=False)._beacon().decode("utf-8"))
     assert msg["lan"] is True and msg["rc"] is False and msg["port"] == 9000 and msg["auth"] is False, msg
 
@@ -351,7 +361,7 @@ def test_beacon_off_lan_has_no_port():
     assert isinstance(b, bytes), b
     msg = json.loads(b.decode("utf-8"))
     assert msg == {"sq": 1, "id": "pc-a", "name": "אולם א · Main", "lan": False, "rc": False,
-                   "auth": True, "v": VERSION}, msg
+                   "auth": True, "v": VERSION, "platform": THIS_SYSTEM}, msg
     assert "port" not in msg
 
 

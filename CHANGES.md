@@ -1,5 +1,105 @@
 # SlideQueue changes
 
+## 1.17.0 (2026-12-26): Save view for PowerPoint on a Mac
+
+On a Mac, **Save view now works for a PowerPoint deck** playing in PowerPoint, as it does for a PDF. Windows is
+unchanged.
+
+- **Save view on a PowerPoint deck.** While the deck is on air, its row in the queue (and the web remote)
+  offers Save view. It keeps Presenter View as it is at the press: the divider between the current slide and
+  the right column, the divider between the next slide and the notes, and the notes size (PowerPoint's 67 to
+  333 %). It is kept under the presentation's name, with the same three days' grace as every saved view.
+- **The deck gets its view back** each time its show comes up: a second or two after the deck is live, the
+  dividers move and the notes size is set. The show does not wait for it.
+- **A deck with nothing saved does not inherit the last one's.** PowerPoint for Mac stores nothing of this, but
+  it keeps the left divider and the notes size from one show to the next while it stays open. Once one deck in
+  the queue has a saved view, every other PowerPoint deck is given the view PowerPoint had when SlideQueue
+  first saw it in this run. A queue with no saved view is left to PowerPoint, as before.
+- **A view saved on a larger screen** can ask for a place PowerPoint does not take: under a certain width it
+  folds the current slide's pane away. SlideQueue then puts that divider back where it was, applies the rest
+  and says "The saved view does not fit this screen: PowerPoint took only part of it".
+- The dividers are kept as shares of the way they can go, not as pixels. A view saved on a Mac is not used on
+  a PC, nor one saved on a PC on a Mac: the two PowerPoints lay Presenter View out differently.
+- It goes through Accessibility, which go to slide already needs: no new permission. Without it, Save view and
+  the notice say "SlideQueue needs Accessibility".
+- **Not yet on a Mac:** Save view for Keynote (also for a PowerPoint file played in Keynote) and for Google
+  Slides: "On a Mac, Save view works for PowerPoint and PDF decks".
+
+Run on a Mac (2026-12-26: macOS 27.2, PowerPoint 16.118 in English, one screen of 1512×982): reading and
+setting both dividers and the notes size, the folded pane, and the whole path with the real PowerPoint (a view
+saved at the press, the next show given PowerPoint's own view, the saved deck given its view back). **Not run:**
+a second screen (Presenter View on another screen than the one it was saved on), PowerPoint in another
+language (the notes size is read from the number in the names of its two notes buttons; if they carry none,
+the dividers are still saved and restored), and an older PowerPoint.
+
+## 1.16.0 (2026-12-26): SlideQueue for Mac (Apple Silicon)
+
+**SlideQueue runs on a Mac**, built from the same code as on Windows. The Mac work of November (then at
+1.5.1, tested on macOS 26 with PowerPoint 16.115 and Keynote 16) is merged with 1.15.0 here.
+
+**Run on a Mac** (2026-12-25 and 26: macOS 27.2, PowerPoint 16.118, Keynote, one screen): the window and
+Settings; PowerPoint from open to close, with next, previous and go to slide, in the tests and in the built app
+through the web remote; Keynote starting cold and playing; the signed build starting. **Not run on a Mac
+yet:** a second screen, a real Google Slides show, Keynote's screens being chosen and its go to slide (the test
+runner had no Full Disk Access), installing from the `.dmg`, and the rest of the list below, which is what the
+code is written to do.
+
+What running it on a Mac found, fixed here:
+
+- **Settings opens.** It raised an error on a Mac each time (it counted on the NDI page, which a Mac has not).
+- **Go to slide in PowerPoint goes to that slide.** PowerPoint 16.118 takes no typed characters in its show, so
+  only the Return arrived and the show moved one slide on. SlideQueue now presses the digit keys, waits until
+  PowerPoint is in front before it does (pressed at once, some keys went to the program that was in front, for
+  example the browser the remote is open in), and reads the show back: if it is not on that slide, it presses
+  the number once more. Tried with the ABC keyboard layout only.
+- **Without Full Disk Access, SlideQueue says so.** macOS 27 accepts the change to Keynote's screens, answers
+  that it worked and changes nothing; SlideQueue now reads the setting back and shows its "needs Full Disk
+  Access" notice. The show still plays, on Keynote's own choice of screens.
+- **The screen pickers show the screen's name** ("…  1512×982  Built-in Retina Display" was cut): on a Mac each
+  label sits above its picker. "PowerPoint always uses presenter view on a Mac" has its own line; beside the
+  checkbox it squeezed "Refresh screens" down to its icon.
+- The empty queue says "Drop PowerPoint, Keynote or PDF files here, or add a link." on a Mac.
+
+What SlideQueue does on a Mac:
+
+- **Keynote files (`.key`)** play in Keynote, on exactly the chosen screens. **PowerPoint files** play in
+  PowerPoint (always with presenter view: off, PowerPoint for Mac mirrors every screen) or, with Settings >
+  General > "Play PowerPoint files with: Keynote", in Keynote. Go to slide works with both.
+- **Google Slides** play full screen in a warm Chrome, Google's speaker window full screen on the Presenter screen.
+- **PDFs** cover the whole screen, menu bar included, and have what 1.13.0 to 1.15.0 added: the presenter
+  screen with notes, Save view for it, and the fade between pages.
+- The queue, web remote, OSC, Companion, Machines, the background between talks and OnQue Room Control are the
+  same code as on Windows; `/status` and the network beacon now say `"platform": "mac"` or `"windows"`.
+- On a Mac SlideQueue lives in the Dock (no tray): closing the window hides it, a Dock click shows it, ⌘Q quits.
+  Ctrl+Shift+N works once Accessibility is on.
+- Permissions macOS asks for: Automation (PowerPoint, Keynote, System Events), Accessibility, Full Disk Access
+  (Keynote's screens), Local Network. Builds are signed with the same certificate, so they survive updates.
+
+**Not on the Mac yet** (each is hidden there or answers in plain words):
+
+- Save view for PowerPoint, Keynote and Google Slides decks ("On a Mac, Save view works for PDF decks only").
+- Decks always opening left to right (PowerPoint for Windows only).
+- The clicker working while another program is in front, and Esc clearing a web deck: Settings shows no
+  Clicker section on a Mac.
+- NDI output: Settings has no NDI page on a Mac.
+- The Google sign-in window in Settings.
+- Room Control's "import from a drive" list (drives.py lists Windows drive letters).
+
+**One rule for what is a deck.** A `.key` file is a deck on a Mac and a file like any other elsewhere
+(`playlist.file_type`): on Windows it is listed in the room folder and never queued, and adding one by hand is
+refused with "Keynote files play on a Mac". On a Mac a `….key` package folder counts as one deck.
+
+Build: from the PC, `./mac_dev.sh new-mac <user@address>` and `./mac_dev.sh setup` turn any Apple Silicon Mac
+into the build Mac (tools, signing identity, GUI test runner, test deck), then `./mac_dev.sh build` builds, signs
+and fetches the `.dmg`. The signing identity is kept on the PC (`~/.onque/mac-signing`, outside the repo) and
+handed to each Mac, so a replaced Mac signs as the last one did and people keep the permissions they granted.
+`./mac_dev.sh lock` records the package versions of a tested build for the next Mac (`requirements-mac.lock`,
+from this build). The tests that drive the real apps run through `SQ Runner.app` on the build Mac, which a
+person there allows once: Automation, Accessibility and, for the tests that choose Keynote's screens, Full
+Disk Access.
+`legacy/test_mac_port.py` fails when the Windows player gains a call the Mac player lacks, or when a module the
+app loads would need a Windows-only library on a Mac.
+
 ## 1.15.0 (2026-12-25)
 
 - **A PDF can fade from page to page.** Settings > General has a new choice under PDF, "Page change": Cut

@@ -8,7 +8,8 @@ still being copied over the network is NEVER ingested or launched.
 
 Behaviours
 ----------
-  * New .pptx/.ppt/.pdf → auto-added to the END of the queue, "from folder" badge.
+  * A new deck (.pptx/.ppt/.pdf, an .html page, a link file; on a Mac also .key, as a file or a package
+    folder) → auto-added to the END of the queue, "from folder" badge. Any other file is listed, never queued.
   * A queued file overwritten on disk → the entry is FLAGGED "updated on disk"
     (an offer). Never auto-swapped; the operator reloads when ready, and the core
     refuses to reload a deck that is LOADING/LIVE.
@@ -30,12 +31,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import threading
 import time
 from typing import Callable, Optional
 
 from fingerprints import Fingerprints
-from playlist import file_type, kept_out, name_order
+from playlist import KEY_EXT, file_type, kept_out, name_order
 
 TEMP_SUFFIXES = (".uploading", ".importing", ".staged")   # SlideQueue's own temp files (hidden, dot-named)
 STALE_TEMP_S = 60.0                            # untouched this long: left by a crash or a dropped link
@@ -64,6 +66,24 @@ def _by_name(path: str) -> tuple:
     return name_order(os.path.basename(path))
 
 
+def deck_signature(path: str) -> Optional[tuple]:
+    """(size, mtime) of a deck file; for a .key package folder, the total size of its files and the newest
+    mtime among them (so a copy still in progress keeps changing). None when it can't be read."""
+    try:
+        if not os.path.isdir(path):
+            st = os.stat(path)
+            return (st.st_size, int(st.st_mtime))
+        total, newest = 0, int(os.stat(path).st_mtime)
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                st = os.stat(os.path.join(root, name))
+                total += st.st_size
+                newest = max(newest, int(st.st_mtime))
+        return (total, newest)
+    except OSError:
+        return None
+
+
 class WatchFolder:
     def __init__(
         self,
@@ -72,8 +92,11 @@ class WatchFolder:
         *,
         poll_interval: float = 2.0,
         stable_polls: int = 2,
+        platform: str = sys.platform,
     ) -> None:
         self._core = core
+        self._platform = platform                      # decides what is a deck here (.key: on a Mac only)
+        self._key_folders = platform == "darwin"       # a "….key" package folder is one deck on a Mac
         self._schedule = schedule
         self._poll_interval = max(0.5, float(poll_interval))
         self._stable_needed = max(1, int(stable_polls))
@@ -257,7 +280,7 @@ class WatchFolder:
             for f in self._files_cache:
                 if f.get("path") == old:
                     f["path"], f["filename"] = new, os.path.basename(new)
-                    f["type"] = file_type(new)
+                    f["type"] = file_type(new, self._platform)
                     f["day"] = self.day_of(new) or ""
             self._files_cache.sort(key=lambda f: _by_name(f["path"]))
         self._fp.move(old, new)
@@ -345,7 +368,8 @@ class WatchFolder:
             show_dir = os.path.join(folder, show)
             try:
                 with os.scandir(show_dir) as it:
-                    days = sorted((e.name for e in it if not e.name.startswith(".") and e.is_dir()), key=name_order)
+                    days = sorted((e.name for e in it if not e.name.startswith(".") and e.is_dir()
+                                   and not self._is_key_package(e.name)), key=name_order)
             except OSError:
                 days = []                            # no show folder (yet): only the loose files
             for day in days:
@@ -377,17 +401,30 @@ class WatchFolder:
         if changed or ok_changed or days_changed:
             self._schedule(self._core.notify_folder_changed)
 
-    @staticmethod
-    def _read_dir(folder: str, day: str, seen: dict, mtimes: dict, day_names: dict) -> None:
-        """The files of one folder (not below it) into *seen* / *mtimes*, each marked with its *day*."""
+    def _is_key_package(self, name: str) -> bool:
+        """A folder named "….key" on a Mac: one Keynote deck in its older format, not a day folder."""
+        return self._key_folders and name.lower().endswith(KEY_EXT)
+
+    def _read_dir(self, folder: str, day: str, seen: dict, mtimes: dict, day_names: dict) -> None:
+        """The files of one folder (not below it) into *seen* / *mtimes*, each marked with its *day*.
+        On a Mac a "….key" package folder counts as one file (see deck_signature)."""
         with os.scandir(folder) as it:
             for entry in it:
+                if kept_out(entry.name):             # any other file is listed; only decks are queued
+                    continue
                 try:
-                    if not entry.is_file():
-                        continue
+                    is_file = entry.is_file()
+                    package = not is_file and self._is_key_package(entry.name) and entry.is_dir()
                 except OSError:
                     continue
-                if kept_out(entry.name):             # any other file is listed; only decks are queued
+                if package:
+                    sig = deck_signature(entry.path)
+                    if sig is not None:              # no mtimes entry: a folder is never fingerprinted
+                        path = os.path.abspath(entry.path)
+                        seen[path] = sig
+                        day_names[path] = day
+                    continue
+                if not is_file:
                     continue
                 try:
                     st = entry.stat()
@@ -414,6 +451,8 @@ class WatchFolder:
         """
         if sig[0] <= 0:
             return False
+        if os.path.isdir(path):                    # a .key package: its files' total size is what settles
+            return True
         try:
             with open(path, "rb"):
                 return True
@@ -458,7 +497,7 @@ class WatchFolder:
             folder = self.view_dir
             if not folder or os.path.normcase(os.path.dirname(path)) != os.path.normcase(folder):
                 return
-            if file_type(path) == "other":          # a video, a picture: kept in the folder, never queued
+            if file_type(path, self._platform) == "other":   # a video, a picture: kept in the folder, never queued
                 return
             if self._core.is_queued(path):
                 return
@@ -489,7 +528,7 @@ class WatchFolder:
                 "filename": os.path.basename(path),
                 "day": self._day_names.get(path, ""),
                 "path": path,
-                "type": file_type(path),
+                "type": file_type(path, self._platform),
                 "size": size,
                 "date": mtime,
                 "ready": ready,          # False while still copying / not yet stable

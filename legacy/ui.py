@@ -46,7 +46,11 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 
 import google_signin
 import icons
-import player
+MAC = sys.platform == "darwin"
+if MAC:
+    import player_mac as player                  # Keynote/PowerPoint through AppleScript (player_mac.py)
+else:
+    import player
 import display
 from monitors import list_monitors
 import scaling_guard
@@ -67,7 +71,7 @@ RESTART_HE = i18n.embed(i18n.HE[RESTART_EN])
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("dark-blue")
 WIDGET_SCALING = 1.3
-ADD_FILE_PATTERNS = " ".join("*" + ext for ext in DECK_TYPES)      # what "Add files" offers: only what is a deck
+ADD_FILE_PATTERNS = " ".join("*" + ext for ext in DECK_TYPES) + (" *.key" if MAC else "")   # "Add files": decks only
 ctk.set_widget_scaling(WIDGET_SCALING)  # 30 % larger text and buttons
 scaling_guard.install()                 # a window that changes screen stays solid (see scaling_guard.py)
 
@@ -194,6 +198,17 @@ class _OptionMenu(ctk.CTkOptionMenu):
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _open_file(path: str, platform: str = sys.platform, popen=None, startfile=None) -> None:
+    """Open a file in the system's own program for it (the licence in a text editor)."""
+    if platform == "darwin":
+        if popen is None:
+            import subprocess
+            popen = subprocess.Popen
+        popen(["open", path])
+    else:
+        (startfile or os.startfile)(path)
+
+
 def _files_path(filename: str) -> str:
     """Return absolute path to a file in the bundled 'files/' folder."""
     # Packaged: files/ sits in _MEIPASS. From source: files/ is in the project root, one level above legacy/.
@@ -316,10 +331,11 @@ class PlaylistUI:
         """SlideQueue's icon everywhere Windows shows one. `iconbitmap(default=…)` replaces Tk's feather as the
         window-class icon, which the taskbar and Alt-Tab use; `iconphoto` gives the window sharp large and small
         icons (iconbitmap alone loads only the 16 px one, blurry when shown big)."""
-        try:
-            self._root.iconbitmap(default=_files_path("slidequeue_icon.ico"))
-        except Exception:
-            pass
+        if not MAC:                                   # the Mac's Dock icon comes from the app bundle (.icns)
+            try:
+                self._root.iconbitmap(default=_files_path("slidequeue_icon.ico"))
+            except Exception:
+                pass
         try:
             from PIL import Image, ImageTk
             src = Image.open(_files_path("slidequeue_icon_256.png")).convert("RGBA")
@@ -336,7 +352,7 @@ class PlaylistUI:
         win = self._ui_config().get("ui_window") or {}
         self._window_save_job = None
         if not win or win.get("zoomed"):
-            self._root.after(0, lambda: self._root.state("zoomed"))
+            self._root.after(0, self._zoom)
             return
         try:
             size, _, pos = str(win.get("geometry", "")).partition("+")
@@ -347,7 +363,16 @@ class PlaylistUI:
             x, y = min(max(x, 0), max(scr_w - w - 20, 0)), min(max(y, 0), max(scr_h - h - 80, 0))
             self._root.geometry(f"{w}x{h}+{x}+{y}")
         except (ValueError, TypeError):
-            self._root.after(0, lambda: self._root.state("zoomed"))
+            self._root.after(0, self._zoom)
+
+    def _zoom(self) -> None:
+        """Maximise. macOS has no "zoomed" window state for this: fill the screen below the menu bar instead
+        (and never store "zoomed", so later launches restore the size and position)."""
+        if MAC:
+            w, h = self._root.winfo_screenwidth(), self._root.winfo_screenheight()
+            self._root.geometry(f"{w}x{max(h - 90, 400)}+0+30")
+        else:
+            self._root.state("zoomed")
 
     def _schedule_window_save(self) -> None:
         job = getattr(self, "_window_save_job", None)
@@ -362,7 +387,7 @@ class PlaylistUI:
         """Remember the window: maximised or not, and the last normal size and position."""
         self._window_save_job = None
         try:
-            zoomed = self._root.state() == "zoomed"
+            zoomed = not MAC and self._root.state() == "zoomed"
             win = {"zoomed": zoomed}
             win["geometry"] = (self._ui_config().get("ui_window") or {}).get("geometry") if zoomed \
                 else self._root.geometry()
@@ -1141,10 +1166,13 @@ class PlaylistUI:
         out_col.grid(row=0, column=0, sticky="ew")
 
         # A row for each screen, its picker as wide as the panel allows (1.14.0: side by side they cut
-        # "Monitor 1 (primary)  2560x1600" to "Monitor 1 (prima").
+        # "Monitor 1 (primary)  2560x1600" to "Monitor 1 (prima"). On a Mac a screen's name follows its size
+        # ("…  1512×982  Built-in Retina Display"), which the picker beside its label cut too (1.16.0): there
+        # the label sits above its picker, which gets the whole width.
+        beside = "top" if MAC else "left"
         ctk.CTkLabel(out_col, text=t("Output screen"), width=118,
                      font=(FONT, F_BODY), text_color=COLORS["text_dim"],
-                     anchor="w").pack(side="left")
+                     anchor="w").pack(side=beside, anchor="w")
 
         self._monitor_var = tk.StringVar(
             value=monitor_labels[0] if monitor_labels else "Monitor 1"
@@ -1163,7 +1191,7 @@ class PlaylistUI:
             corner_radius=R_CTRL,
             command=lambda _v: self._apply_pptx_settings(),
         )
-        self._monitor_menu.pack(side="left", fill="x", expand=True)
+        self._monitor_menu.pack(side=beside, fill="x", expand=True)
 
         # Presenter screen ────────────────────────────────────────────
         pres_col = ctk.CTkFrame(row, fg_color="transparent")
@@ -1171,7 +1199,7 @@ class PlaylistUI:
 
         ctk.CTkLabel(pres_col, text=t("Presenter screen"), width=118,
                      font=(FONT, F_BODY), text_color=COLORS["text_dim"],
-                     anchor="w").pack(side="left")
+                     anchor="w").pack(side=beside, anchor="w")
 
         primary_label = monitor_labels[0] if monitor_labels else "Monitor 1"
         for m in monitors:
@@ -1194,7 +1222,7 @@ class PlaylistUI:
             corner_radius=R_CTRL,
             command=lambda _v: self._apply_pptx_settings(),
         )
-        self._presenter_monitor_menu.pack(side="left", fill="x", expand=True)
+        self._presenter_monitor_menu.pack(side=beside, fill="x", expand=True)
 
         # Presenter View checkbox ─────────────────────────────────────
         check_col = ctk.CTkFrame(row, fg_color="transparent")
@@ -1214,6 +1242,11 @@ class PlaylistUI:
             checkmark_color=COLORS["text"],
             corner_radius=R_CTRL,
         ).pack(side="left")
+        if MAC:                                       # off, PowerPoint for Mac mirrors every screen
+            # On its own line (1.16.0): beside the checkbox it left "Refresh screens" 41 px of the 195 it needs.
+            ctk.CTkLabel(row, text=t("PowerPoint always uses presenter view on a Mac"), font=(FONT, F_CAP),
+                         text_color=COLORS["text_muted"], anchor="w", justify="left",
+                         wraplength=340).grid(row=3, column=0, sticky="w", pady=(4, 0))
 
         # Re-scan connected displays (for when a monitor/projector is plugged in after launch).
         _Button(
@@ -1325,6 +1358,14 @@ class PlaylistUI:
     # Settings dialog
     # ------------------------------------------------------------------
 
+    def _choose_pptx_app(self, label: str) -> None:
+        """Settings → "Play PowerPoint files with" (Mac only)."""
+        value = "keynote" if label == "Keynote" else "powerpoint"
+        if getattr(self, "_pptx_app_var", None) is not None and self._pptx_app_var.get() != label:
+            self._pptx_app_var.set(label)
+        self._on_config_changed({"mac_pptx_app": value})
+        player.set_pptx_app(value)
+
     def set_chrome_profile_path(self, path: Optional[str]) -> None:
         self._chrome_profile_path = path
         player.set_chrome_profile(path)
@@ -1350,6 +1391,7 @@ class PlaylistUI:
         dlg.transient(self._root)
         dark_title_bar(dlg)
         dlg.grab_set()
+        self._settings_dlg = dlg
 
         # 1.14.0: pages. A list of them on the left, one page on screen at a time, and one Save for all of them.
         # It was one scroll of eleven sections, about 3,100 px long, with five Apply buttons.
@@ -1456,16 +1498,18 @@ class PlaylistUI:
         # ═══════════════ CLICKER ═══════════════
         # The clicker's keys move the slide even when another program is in front (clicker.py); main.py reads
         # the setting at every key, so it takes effect at once.
-        _section_label(scroll, t("CLICKER")).pack(anchor="w", padx=16, pady=(10, 6))
-        clicker_on = tk.BooleanVar(value=bool((self._ui_config().get("clicker") or {}).get("enabled", True)))
-        _CheckBox(scroll, text=t("Clicker works when another program is in front"), variable=clicker_on,
-                  command=lambda: self._on_config_changed({"clicker": {"enabled": bool(clicker_on.get())}}),
-                  font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
-                  hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
-                  checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
-        _note(t("While a deck is on screen, Page Up / Page Down and the left / right arrows move the slide even "
-                "when another program, such as CallTime, is in front. The arrows are ignored for 10 seconds "
-                "after typing."))
+        # Windows only: on a Mac the keys are not hooked (hotkey.py), so the setting is not shown there.
+        if not MAC:
+            _section_label(scroll, t("CLICKER")).pack(anchor="w", padx=16, pady=(10, 6))
+            clicker_on = tk.BooleanVar(value=bool((self._ui_config().get("clicker") or {}).get("enabled", True)))
+            _CheckBox(scroll, text=t("Clicker works when another program is in front"), variable=clicker_on,
+                      command=lambda: self._on_config_changed({"clicker": {"enabled": bool(clicker_on.get())}}),
+                      font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
+                      hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
+                      checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
+            _note(t("While a deck is on screen, Page Up / Page Down and the left / right arrows move the slide even "
+                    "when another program, such as CallTime, is in front. The arrows are ignored for 10 seconds "
+                    "after typing."))
 
         # ═══════════════ PDF ═══════════════
         # 1.15.0: a cut or a fade between a PDF's pages; main.py hands the length to the player at once.
@@ -1488,6 +1532,26 @@ class PlaylistUI:
                     text_color=COLORS["text"], font=(FONT, F_BODY), corner_radius=R_CTRL, width=200).pack(side="left")
         _note(t("How a PDF goes from one page to the next on the audience screen. The presenter screen "
                 "always changes at once."))
+
+        # ═══════════════ PLAYBACK ON THIS MAC ═══════════════
+        if MAC:
+            _sep()
+            _section_label(scroll, t("PLAYBACK ON THIS MAC")).pack(anchor="w", padx=16, pady=(10, 6))
+            row = ctk.CTkFrame(scroll, fg_color="transparent")
+            row.pack(fill="x", padx=16, pady=4)
+            ctk.CTkLabel(row, text=t("Play PowerPoint files with"), width=200, anchor="w",
+                         font=(FONT, F_BODY), text_color=COLORS["text_dim"]).pack(side="left")
+            current = (self._ui_config().get("mac_pptx_app") or "powerpoint")
+            self._pptx_app_var = tk.StringVar(value="Keynote" if current == "keynote" else "PowerPoint")
+            _OptionMenu(row, variable=self._pptx_app_var, values=["PowerPoint", "Keynote"],
+                        command=self._choose_pptx_app,
+                        fg_color=COLORS["bg_input"], button_color=COLORS["bg_input"],
+                        button_hover_color=COLORS["border"], dropdown_fg_color=COLORS["bg_input"],
+                        text_color=COLORS["text"], font=(FONT, F_BODY), corner_radius=R_CTRL,
+                        width=200).pack(side="left")
+            _note(t("Keynote files always play in Keynote. PowerPoint picks its own screens: for exact screens "
+                    "with PowerPoint files, choose Keynote here, or make the presenter screen the main screen "
+                    "in System Settings \u2192 Displays."))
 
         # ═══════════════ ROOM CONTROL (OnQue Room Control) ═══════════════
         scroll = _page("room", t("Room Control"), "OnQue Room Control")
@@ -1857,64 +1921,66 @@ class PlaylistUI:
                 "A command is refused in the same cases as in this window, for example while a deck is loading."))
 
         # ═══════════════ NDI OUTPUT ═══════════════
-        scroll = _page("ndi", t("NDI output"))
-        ndi_ok, ndi_err = self._controller.ndi_available()
-        nc = self._controller.get_ndi_config()
-        ndi_enabled = tk.BooleanVar(value=bool(nc.get("enabled")))
-        ndi_presenter = tk.BooleanVar(value=bool(nc.get("presenter")))
+        # Windows only: the capture is DXGI and WASAPI. On a Mac the page is not made.
+        if not MAC:
+            scroll = _page("ndi", t("NDI output"))
+            ndi_ok, ndi_err = self._controller.ndi_available()
+            nc = self._controller.get_ndi_config()
+            ndi_enabled = tk.BooleanVar(value=bool(nc.get("enabled")))
+            ndi_presenter = tk.BooleanVar(value=bool(nc.get("presenter")))
 
-        for _text, _var in ((t("Enable NDI output"), ndi_enabled),
-                            (t("Also send the presenter screen (“SlideQueue Presenter View”)"), ndi_presenter)):
-            _CheckBox(scroll, text=_text, variable=_var,
-                      font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
-                      hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
-                      checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
+            for _text, _var in ((t("Enable NDI output"), ndi_enabled),
+                                (t("Also send the presenter screen (“SlideQueue Presenter View”)"), ndi_presenter)):
+                _CheckBox(scroll, text=_text, variable=_var,
+                          font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
+                          hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
+                          checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
 
-        # 1.10.2: no screen to pick here. NDI sends the output screen of Display Setup, and follows it.
-        ndi_sends_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w", text_color=COLORS["text_dim"])
-        ndi_sends_lbl.pack(anchor="w", padx=16, pady=(2, 0))
+            # 1.10.2: no screen to pick here. NDI sends the output screen of Display Setup, and follows it.
+            ndi_sends_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w", text_color=COLORS["text_dim"])
+            ndi_sends_lbl.pack(anchor="w", padx=16, pady=(2, 0))
 
-        def _ndi_sends():
-            try:
-                sends = self._controller.ndi_sends() or {}
-            except Exception:                             # noqa: BLE001
-                sends = {}
-            ndi_sends_lbl.configure(text=t("NDI sends the output screen: {screen}",
-                                           screen=sends.get("audience") or "–"))
-        _ndi_sends()
-
-        ndi_status_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w",
-                                      text_color=COLORS["text_dim"])
-        ndi_status_lbl.pack(anchor="w", padx=16, pady=(4, 0))
-
-        def _apply_ndi():
-            res = self._controller.apply_ndi_config(ndi_enabled.get(), ndi_presenter.get()) or {}
+            def _ndi_sends():
+                try:
+                    sends = self._controller.ndi_sends() or {}
+                except Exception:                             # noqa: BLE001
+                    sends = {}
+                ndi_sends_lbl.configure(text=t("NDI sends the output screen: {screen}",
+                                               screen=sends.get("audience") or "–"))
             _ndi_sends()
-            if res.get("ok"):
-                ndi_status_lbl.configure(
-                    text=(t("Streaming — appears in NDI as “SlideQueue Audience / Presenter View”")
-                          if ndi_enabled.get() else t("Stopped")),
-                    text_color=(COLORS["success"] if ndi_enabled.get() else COLORS["text_muted"]))
-            else:
-                ndi_status_lbl.configure(text=status_text(res.get("error", "failed")), text_color=COLORS["accent"])
-            return bool(res.get("ok"))
-        _form("ndi", lambda: (bool(ndi_enabled.get()), bool(ndi_presenter.get())), _apply_ndi)
-        import ndi_output
-        if not ndi_ok and ndi_err == ndi_output.NO_RUNTIME:      # 1.14.2: the runtime is not part of SlideQueue
-            ndi_status_lbl.configure(text=t(ndi_output.NO_RUNTIME_LINE, url=ndi_output.RUNTIME_URL),
-                                     text_color=COLORS["accent"], justify=_justify(), wraplength=520)
-            _Button(scroll, text=t("Get the NDI runtime"), width=200, fg_color=COLORS["bg_input"],
-                    hover_color=COLORS["border"], text_color=COLORS["text"], font=(FONT, F_BODY),
-                    corner_radius=R_CTRL,
-                    command=lambda: webbrowser.open(ndi_output.RUNTIME_URL)).pack(anchor="w", padx=16, pady=(6, 2))
-        elif not ndi_ok:
-            ndi_status_lbl.configure(text=t("NDI unavailable: {error}", error=ndi_err), text_color=COLORS["accent"])
-        _note(t(ndi_output.RUNTIME_NOTE))
-        _note(t("Sends the screen the presentations play on as the NDI source “SlideQueue Audience”, with the "
-                "system audio. It follows Display Setup: change the output screen there and NDI goes with it. "
-                "NDI adds this PC’s name automatically. Sending never interrupts playback; if the screen drops "
-                "out, the NDI mark in the main window turns red and SlideQueue tries again. Receive it in NDI "
-                "Studio Monitor or OBS on the same network."))
+
+            ndi_status_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w",
+                                          text_color=COLORS["text_dim"])
+            ndi_status_lbl.pack(anchor="w", padx=16, pady=(4, 0))
+
+            def _apply_ndi():
+                res = self._controller.apply_ndi_config(ndi_enabled.get(), ndi_presenter.get()) or {}
+                _ndi_sends()
+                if res.get("ok"):
+                    ndi_status_lbl.configure(
+                        text=(t("Streaming — appears in NDI as “SlideQueue Audience / Presenter View”")
+                              if ndi_enabled.get() else t("Stopped")),
+                        text_color=(COLORS["success"] if ndi_enabled.get() else COLORS["text_muted"]))
+                else:
+                    ndi_status_lbl.configure(text=status_text(res.get("error", "failed")), text_color=COLORS["accent"])
+                return bool(res.get("ok"))
+            _form("ndi", lambda: (bool(ndi_enabled.get()), bool(ndi_presenter.get())), _apply_ndi)
+            import ndi_output
+            if not ndi_ok and ndi_err == ndi_output.NO_RUNTIME:      # 1.14.2: the runtime is not part of SlideQueue
+                ndi_status_lbl.configure(text=t(ndi_output.NO_RUNTIME_LINE, url=ndi_output.RUNTIME_URL),
+                                         text_color=COLORS["accent"], justify=_justify(), wraplength=520)
+                _Button(scroll, text=t("Get the NDI runtime"), width=200, fg_color=COLORS["bg_input"],
+                        hover_color=COLORS["border"], text_color=COLORS["text"], font=(FONT, F_BODY),
+                        corner_radius=R_CTRL,
+                        command=lambda: webbrowser.open(ndi_output.RUNTIME_URL)).pack(anchor="w", padx=16, pady=(6, 2))
+            elif not ndi_ok:
+                ndi_status_lbl.configure(text=t("NDI unavailable: {error}", error=ndi_err), text_color=COLORS["accent"])
+            _note(t(ndi_output.RUNTIME_NOTE))
+            _note(t("Sends the screen the presentations play on as the NDI source “SlideQueue Audience”, with the "
+                    "system audio. It follows Display Setup: change the output screen there and NDI goes with it. "
+                    "NDI adds this PC’s name automatically. Sending never interrupts playback; if the screen drops "
+                    "out, the NDI mark in the main window turns red and SlideQueue tries again. Receive it in NDI "
+                    "Studio Monitor or OBS on the same network."))
 
         # ═══════════════ STARTUP (on the General page) ═══════════════
         scroll = pages["general"]
@@ -1924,16 +1990,21 @@ class PlaylistUI:
 
         def _apply_login():
             self._controller.set_run_at_login(login_var.get())
-        _CheckBox(scroll, text=t("Start SlideQueue at Windows login (minimised to tray)"),
+        _CheckBox(scroll, text=(t("Start SlideQueue at Mac login (window hidden)") if MAC
+                                else t("Start SlideQueue at Windows login (minimised to tray)")),
                         variable=login_var, command=_apply_login,
                         font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
                         hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
                         checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
-        tray_txt = (t("SlideQueue lives in the system tray: closing this window hides it there and "
-                      "keeps serving the web remote. Right-click the tray icon to open the remote, "
-                      "show the window, or quit.")
-                    if self._controller.tray_available() else
-                    t("The tray icon is not available on this PC, so closing the window quits SlideQueue."))
+        if MAC:
+            tray_txt = t("On a Mac, SlideQueue lives in the Dock: closing this window hides it and keeps serving "
+                         "the web remote. Click the Dock icon to show it again; quit from the SlideQueue menu.")
+        else:
+            tray_txt = (t("SlideQueue lives in the system tray: closing this window hides it there and "
+                          "keeps serving the web remote. Right-click the tray icon to open the remote, "
+                          "show the window, or quit.")
+                        if self._controller.tray_available() else
+                        t("The tray icon is not available on this PC, so closing the window quits SlideQueue."))
         _note(tray_txt)
 
         # ═══════════════ REMINDERS (on the Google Slides page) ═══════════════
@@ -1976,7 +2047,7 @@ class PlaylistUI:
             if os.path.isfile(path):
                 _Button(papers, text=label, width=170, height=H_INPUT, fg_color=COLORS["bg_input"],
                         hover_color=COLORS["border"], text_color=COLORS["text"], font=(FONT, F_BODY),
-                        corner_radius=R_CTRL, command=lambda _p=path: os.startfile(_p)).pack(side="left", padx=(0, 8))
+                        corner_radius=R_CTRL, command=lambda _p=path: _open_file(_p)).pack(side="left", padx=(0, 8))
 
         # ═══════════════ dialog buttons ═══════════════
         btns = ctk.CTkFrame(dlg, fg_color=COLORS["bg"])
@@ -2057,7 +2128,9 @@ class PlaylistUI:
                         "note": lambda: save_note.cget("text"),
                         "vars": {"osc_port": osc_port, "osc_enabled": osc_enabled, "remote_port": remote_port,
                                  "room_on": rcm_on, "room_token": rcm_token, "machines_find": m_find,
-                                 "ndi_enabled": ndi_enabled, "watch_folder": watch_var, "profile": profile_var}}
+                                 "watch_folder": watch_var, "profile": profile_var}}
+        if not MAC:                              # a Mac has no NDI page, so no such variable
+            dlg.settings["vars"]["ndi_enabled"] = ndi_enabled
 
     def prompt_room_control(self) -> None:
         """The one-time question (main.py asks at launch until it is answered): will OnQue Room
@@ -2211,7 +2284,8 @@ class PlaylistUI:
         self._dz_icon.pack(side="left", padx=(0, 12))
         dz_text = ctk.CTkFrame(dz_inner, fg_color="transparent", cursor="hand2")
         dz_text.pack(side="left")
-        self._dz_label = ctk.CTkLabel(dz_text, text=t("Drop PowerPoint or PDF files here"), height=18,
+        self._dz_label = ctk.CTkLabel(dz_text, text=(t("Drop PowerPoint, Keynote or PDF files here") if MAC
+                                            else t("Drop PowerPoint or PDF files here")), height=18,
                                       font=(FONT, F_BODY, "bold"), text_color=COLORS["text_dim"], anchor="w",
                                       cursor="hand2")
         self._dz_label.pack(anchor="w")
@@ -2405,7 +2479,9 @@ class PlaylistUI:
     def _add_files(self, paths) -> None:
         added, refused = 0, []
         for path in paths:
-            if file_type(path) != "other":           # PowerPoint, PDF, an .html page, a link file
+            # PowerPoint, PDF, an .html page, a link file; on a Mac a Keynote file too. A .key on Windows
+            # reaches the core, which refuses it with "Keynote files play on a Mac".
+            if file_type(path) != "other" or file_type(path, "darwin") == "key":
                 if self._core:
                     self._core.add(path, source="local")
                 else:
@@ -2625,7 +2701,8 @@ class PlaylistUI:
         ctk.CTkLabel(box, text="", image=icons.ctk("slides", COLORS["text_muted"], 44)).pack()
         ctk.CTkLabel(box, text=t("The queue is empty"), font=(FONT, F_HEAD, "bold"),
                      text_color=COLORS["text"]).pack(pady=(12, 2))
-        ctk.CTkLabel(box, text=t("Drop PowerPoint or PDF files here, or add a link."), font=(FONT, F_BODY),
+        ctk.CTkLabel(box, text=(t("Drop PowerPoint, Keynote or PDF files here, or add a link.") if MAC
+                                else t("Drop PowerPoint or PDF files here, or add a link.")), font=(FONT, F_BODY),
                      text_color=COLORS["text_dim"], justify="center").pack()
         _Button(box, text=t("Add files…"), icon="plus", icon_size=14, tone="blue", width=136, height=H_INPUT,
                 font=(FONT, F_BODY, "bold"), corner_radius=R_CTRL, command=self._browse_files).pack(pady=(16, 0))
@@ -2880,6 +2957,7 @@ class PlaylistUI:
         # Type badge
         type_map = {
             "pptx": ("PPT", "#c9580a"),
+            "key":  ("KEY", "#1d6fd6"),
             "url":  ("URL", COLORS["blue"]),
             "pdf":  ("PDF", COLORS["accent"]),
             "html": ("WEB", COLORS["blue"]),            # a page on this PC, shown in the browser

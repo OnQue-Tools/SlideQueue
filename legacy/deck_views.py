@@ -35,7 +35,14 @@ PPTX_PARTS = ("split", "notes", "text")
 # "pdf_notes" (the next slide's share of the right column) and "pdf_text" (the notes text size, in points).
 PDF_PARTS = ("split", "notes", "text")
 PDF_TEXT_MIN, PDF_TEXT_MAX = 8, 96
-OTHER_PARTS = ("web_zoom", "web_split") + tuple("pdf_" + k for k in PDF_PARTS)
+# 1.17.0, PowerPoint on a Mac. Its Presenter View stores nothing and shows everything through Accessibility
+# (PowerPoint 16.118, 2026-12-26): "mac_split" and "mac_notes" are each divider's share of the way it can go
+# (0 and 1 are its two ends, so a view fits a screen of another size), "mac_zoom" the notes zoom in per cent as
+# PowerPoint names it (100, 133, …). All three are read at the press of Save and set when the show comes up.
+MAC_PARTS = ("split", "notes", "zoom")
+MAC_ZOOM_MIN, MAC_ZOOM_MAX = 10, 1000
+OTHER_PARTS = (("web_zoom", "web_split") + tuple("pdf_" + k for k in PDF_PARTS)
+               + tuple("mac_" + k for k in MAC_PARTS))
 
 NO_NOTES = "Show a slide with notes, then save again"
 COVERED = "Presenter View is covered by another window. Uncover it, then save again"
@@ -154,6 +161,13 @@ class Store:
         size = entry.get("pdf_text")
         if isinstance(size, int) and not isinstance(size, bool) and PDF_TEXT_MIN <= size <= PDF_TEXT_MAX:
             out["pdf_text"] = size
+        for part in ("mac_split", "mac_notes"):
+            share = entry.get(part)
+            if isinstance(share, float) and 0.0 <= share <= 1.0:
+                out[part] = share
+        zoom = entry.get("mac_zoom")
+        if isinstance(zoom, int) and not isinstance(zoom, bool) and MAC_ZOOM_MIN <= zoom <= MAC_ZOOM_MAX:
+            out["mac_zoom"] = zoom
         gone = entry.get("gone_since")
         if isinstance(gone, (int, float)) and not isinstance(gone, bool):
             out["gone_since"] = gone
@@ -186,6 +200,17 @@ class Store:
         saved = self.get(name) or {}
         view = {k: saved["pdf_" + k] for k in PDF_PARTS if "pdf_" + k in saved}
         return view or None
+
+    def mac_view(self, name: str) -> Optional[dict]:
+        """The saved Presenter View of a deck of that name in PowerPoint on a Mac, {"split"?, "notes"?,
+        "zoom"?}, or None when none of them is saved."""
+        saved = self.get(name) or {}
+        view = {k: saved["mac_" + k] for k in MAC_PARTS if "mac_" + k in saved}
+        return view or None
+
+    def any_mac(self, names: Iterable[str]) -> bool:
+        """Whether one of those names has a view saved in PowerPoint on a Mac."""
+        return any(self.mac_view(n) is not None for n in names)
 
     def any_saved(self, names: Iterable[str]) -> bool:
         """Whether one of those names has a saved view that is not a web deck's or a PDF's alone: what
@@ -230,6 +255,19 @@ class Store:
                     entry[part] = max(PDF_TEXT_MIN, min(PDF_TEXT_MAX, int(value)))
                 else:
                     entry[part] = round(float(value), 4)
+            self._save()
+
+    def put_mac(self, name: str, split: float, notes: float, zoom: Optional[int]) -> None:
+        """A deck's Presenter View in PowerPoint on a Mac, as read at the press of Save. *zoom* is None when
+        PowerPoint's notes buttons did not say their size; one saved before is then dropped."""
+        with self._lock:
+            entry = self._entry(deck_key(name))
+            entry["mac_split"] = round(max(0.0, min(1.0, float(split))), 4)
+            entry["mac_notes"] = round(max(0.0, min(1.0, float(notes))), 4)
+            if zoom is None:
+                entry.pop("mac_zoom", None)
+            else:
+                entry["mac_zoom"] = max(MAC_ZOOM_MIN, min(MAC_ZOOM_MAX, int(zoom)))
             self._save()
 
     def put_panes(self, name: str, split: str, notes: str) -> None:

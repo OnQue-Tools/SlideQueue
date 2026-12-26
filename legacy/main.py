@@ -33,7 +33,11 @@ if _PARENT not in sys.path:
 
 import webbrowser
 
-import player
+MAC = sys.platform == "darwin"
+if MAC:
+    import player_mac as player                  # Keynote/PowerPoint through AppleScript (player_mac.py)
+else:
+    import player
 import machine_id
 import room_control
 import single_instance
@@ -53,9 +57,10 @@ from tray import TrayAgent
 from version import __version__
 from watch_folder import WatchFolder
 from ui import PlaylistUI
+from paths import app_data_dir
 
-# Config file: %APPDATA%\SlideQueue\config.json
-_CONFIG_DIR  = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SlideQueue")
+# Config file: %APPDATA%\SlideQueue\config.json (Windows), ~/Library/Application Support/SlideQueue/config.json (Mac)
+_CONFIG_DIR  = app_data_dir()
 _CONFIG_FILE = os.path.join(_CONFIG_DIR, "config.json")
 
 # Defaults for the remote-operation settings (everything OFF by default).
@@ -209,6 +214,8 @@ class SlideQueueApp:
             self._ui.set_chrome_profile_path(chrome_path)
         if self._config.get("slides_warning_shown"):
             self._ui.set_slides_warning_shown(True)
+        if MAC:                                          # who plays .pptx on this Mac (Settings)
+            player.set_pptx_app(self._config.get("mac_pptx_app", "powerpoint"))
 
         # Give player a reference to the root so it can create PDF Toplevels
         player.set_root(root)
@@ -240,6 +247,11 @@ class SlideQueueApp:
 
         # Closing the window hides to tray (keeps serving the remote); Quit really exits.
         root.protocol("WM_DELETE_WINDOW", self._hide_to_tray)
+        if MAC:
+            # No tray on a Mac: SlideQueue lives in the Dock. A Dock click shows the hidden window; the app
+            # menu's Quit (⌘Q) really quits.
+            root.createcommand("::tk::mac::ReopenApplication", self._show_window)
+            root.createcommand("tk::mac::Quit", self._quit)
         if self._agent_mode:
             root.after(0, root.withdraw)               # launch minimised to the tray
 
@@ -252,7 +264,7 @@ class SlideQueueApp:
     # ------------------------------------------------------------------
 
     def _setup_tray(self, root):
-        if not TrayAgent.available:
+        if MAC or not TrayAgent.available:      # pystray's Mac backend would need the main thread Tk owns
             return
         # In the frozen build the bundled data lives under sys._MEIPASS (_internal/), not _PARENT;
         # using _PARENT there made Image.open fail so pystray fell back to its red-square icon.
@@ -278,7 +290,9 @@ class SlideQueueApp:
         # without a tray, just minimise so the app is never lost on close. Quit is explicit
         # (tray "Quit SlideQueue").
         root = self._ui.get_root()
-        if self._tray is not None:
+        if MAC:
+            root.withdraw()                            # back with a Dock click (ReopenApplication)
+        elif self._tray is not None:
             root.withdraw()
             if not self._tray_hint_shown:
                 self._tray_hint_shown = True

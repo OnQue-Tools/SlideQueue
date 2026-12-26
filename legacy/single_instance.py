@@ -11,15 +11,20 @@ show its window, and exits.
     request_show("OnQue.SlideQueue")        # from the second copy
     inst.close()
 
-Elsewhere than Windows these are no-ops (acquire always succeeds).
+On macOS the first copy holds an flock on "<name>.lock" in SlideQueue's folder and listens on a Unix socket;
+a second copy sends "show" to that socket. Elsewhere these are no-ops (acquire always succeeds).
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import socket
 import sys
 import threading
 from typing import Callable, Optional
 
 _WIN = sys.platform == "win32"
+_MAC = sys.platform == "darwin"
 ERROR_ALREADY_EXISTS = 183
 ERROR_ACCESS_DENIED = 5
 ASFW_ANY = 0xFFFFFFFF
@@ -52,21 +57,72 @@ def _names(name: str) -> tuple:
     return f"Local\\{name}.lock", f"Local\\{name}.show"
 
 
+def _mac_names(name: str) -> tuple:
+    """(lock file, socket path) on a Mac. Socket paths are capped at 104 bytes, so the socket sits in /tmp
+    under a short hash of the name (per user)."""
+    from paths import app_data_dir
+    folder = app_data_dir()
+    os.makedirs(folder, exist_ok=True)
+    tag = hashlib.sha1(name.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(folder, f"{name}.lock"), f"/tmp/sq-{os.getuid()}-{tag}.sock"
+
+
 class Instance:
-    def __init__(self, mutex=None, event=None) -> None:
+    def __init__(self, mutex=None, event=None, lock_fd=None, sock_path=None) -> None:
         self._mutex = mutex
         self._event = event
+        self._lock_fd = lock_fd              # Mac: the flock'ed lock file
+        self._sock_path = sock_path          # Mac: where a second copy says "show"
+        self._server = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
     def listen(self, on_show: Callable[[], None]) -> None:
         """Call on_show() whenever another copy asks this one to show itself."""
+        if _MAC and self._sock_path:
+            self._listen_mac(on_show)
+            return
         if not _WIN or not self._event:
             return
 
         def _run():
             while not self._stop.is_set():
                 if _k32.WaitForSingleObject(self._event, 500) == WAIT_OBJECT_0 and not self._stop.is_set():
+                    try:
+                        on_show()
+                    except Exception:                      # noqa: BLE001
+                        pass
+
+        self._thread = threading.Thread(target=_run, name="single-instance", daemon=True)
+        self._thread.start()
+
+    def _listen_mac(self, on_show: Callable[[], None]) -> None:
+        try:
+            os.unlink(self._sock_path)       # we hold the lock, so any socket file left there is stale
+        except FileNotFoundError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(self._sock_path)
+        os.chmod(self._sock_path, 0o600)
+        srv.listen(4)
+        srv.settimeout(0.5)
+        self._server = srv
+
+        def _run():
+            while not self._stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    try:
+                        conn.settimeout(1.0)
+                        wants_show = conn.recv(16).startswith(b"show")
+                    except OSError:
+                        wants_show = False
+                if wants_show and not self._stop.is_set():
                     try:
                         on_show()
                     except Exception:                      # noqa: BLE001
@@ -84,10 +140,22 @@ class Instance:
                 if h:
                     _k32.CloseHandle(h)
         self._event = self._mutex = None
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+            try:
+                os.unlink(self._sock_path)
+            except OSError:
+                pass
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)              # releases the flock
+            self._lock_fd = None
 
 
 def acquire(name: str) -> Optional[Instance]:
     """The lock for *name*, or None when another copy already holds it."""
+    if _MAC:
+        return _acquire_mac(name)
     if not _WIN:
         return Instance()
     lock, show = _names(name)
@@ -104,8 +172,36 @@ def acquire(name: str) -> Optional[Instance]:
     return Instance(mutex, event)
 
 
+def _acquire_mac(name: str) -> Optional[Instance]:
+    import fcntl
+    try:
+        lock_path, sock_path = _mac_names(name)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return Instance()                                  # can't tell: never block the app from starting
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None                                        # another copy holds it
+    except OSError:
+        os.close(fd)
+        return Instance()
+    return Instance(lock_fd=fd, sock_path=sock_path)
+
+
 def request_show(name: str) -> bool:
     """Ask the running copy to show its window. True when the request was delivered."""
+    if _MAC:
+        _, sock_path = _mac_names(name)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(2.0)
+                s.connect(sock_path)
+                s.sendall(b"show")
+            return True
+        except OSError:
+            return False
     if not _WIN:
         return False
     _, show = _names(name)

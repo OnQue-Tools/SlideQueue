@@ -77,7 +77,7 @@ REMOTE_HTML = r'''<!doctype html>
   .idx{color:var(--muted); font-size:12px; min-width:20px; text-align:right;
        font-variant-numeric:tabular-nums;}
   .badge{font-size:11px; font-weight:700; color:#fff; border-radius:4px; padding:2px 6px;}
-  .b-pptx{background:#c9580a;} .b-pdf{background:var(--accent);} .b-url{background:var(--blue);}
+  .b-pptx{background:#c9580a;} .b-key{background:#1d6fd6;} .b-pdf{background:var(--accent);} .b-url{background:var(--blue);}
   .b-html{background:var(--blue);} .b-link{background:var(--blue);}
   .b-unknown{background:var(--muted);} .b-other{background:var(--muted);}
   /* up to two lines, not one cut line: a Hebrew title starts at its right end, which a one-line cut hides */

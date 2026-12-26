@@ -13,13 +13,22 @@ import os
 import subprocess
 import threading
 
-import player
+import sys
+
+if sys.platform == "darwin":
+    import player_mac as player
+else:
+    import player
 
 SIGN_IN_URL = "https://accounts.google.com"
 
 
-def default_profile() -> str:
-    """SlideQueue's own Chrome profile folder."""
+def default_profile(platform: str = sys.platform, app_data=None) -> str:
+    """SlideQueue's own Chrome profile folder. On a Mac it is the one player_mac uses, in the app's folder."""
+    if platform == "darwin":
+        if app_data is None:
+            from paths import app_data_dir as app_data
+        return os.path.join(app_data(), "ChromeProfile")
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return os.path.join(base, "SlideQueue", "ChromeProfile")
 

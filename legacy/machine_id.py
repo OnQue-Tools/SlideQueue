@@ -8,8 +8,15 @@ recorded) may have been copied to every PC made from an old image, so it is repl
 """
 from __future__ import annotations
 
+import sys
 import uuid
 from typing import Callable
+
+
+def platform_name(platform: str = sys.platform) -> str:
+    """The system this SlideQueue runs on, as /status and the beacon report it: "mac" or "windows".
+    OnQue Room Control pairs only machines of one system (a Windows PC can't play a .key)."""
+    return "mac" if platform == "darwin" else "windows"
 
 
 def resolve(machines: dict, hostname: str, new_id: Callable[[], str] = lambda: uuid.uuid4().hex) -> tuple:

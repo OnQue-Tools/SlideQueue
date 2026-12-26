@@ -37,6 +37,7 @@ import ui  # noqa: E402
 from playlist import Playlist  # noqa: E402
 
 DECK_PITCH = 52          # one deck row incl. its gap, at the app's 1.3 widget scaling
+MAC = sys.platform == "darwin"
 FAILS: list[str] = []
 
 
@@ -124,7 +125,10 @@ def main() -> int:
     if hasattr(u, "_body"):
         header_bottom = u._root.winfo_children()[0].winfo_height()
         check(rel_top(u, u._list_pane) <= header_bottom + 20, "1. list starts right under the header")
-        check(u._list_pane.winfo_height() >= 700, f"1. list pane >= 700 px tall (got {u._list_pane.winfo_height()})")
+        # A Mac laptop can't hold a 990 px window (982-point screen less menu bar and Dock): ask the same of
+        # the height it gets — everything but the header's 290 px goes to the list.
+        need = u._root.winfo_height() - 290 if MAC else 700
+        check(u._list_pane.winfo_height() >= need, f"1. list pane >= {need} px tall (got {u._list_pane.winfo_height()})")
         check(abs(u._panels_pane.winfo_width() - 560) <= 10, f"1. panels column 560 px by default (got {u._panels_pane.winfo_width()})")
         # 8. every machine's controls fit the 560 px column (nothing cut off on the left or right)
         for mid, row in sorted(u._machine_rows.items()):
@@ -184,19 +188,31 @@ def main() -> int:
     # 9. a saved window is restored instead (normal size and position)
     u, c = make({"ui_window": {"zoomed": False, "geometry": "1200x900+60+40"}})
     pump(u, 15)
-    check(u._root.state() == "normal" and (u._root.winfo_width(), u._root.winfo_height()) == (1200, 900),
-          f"9. saved window restored (state {u._root.state()}, {u._root.winfo_width()}x{u._root.winfo_height()})")
+    size = (u._root.winfo_width(), u._root.winfo_height())
+    restored = size[0] == 1200 if MAC else size == (1200, 900)        # a Mac laptop clamps the height
+    check(u._root.state() == "normal" and restored,
+          f"9. saved window restored (state {u._root.state()}, {size[0]}x{size[1]})")
     # 9. the window is remembered: size/position when normal, and maximised when maximised
     settle(u, 1300, 950)
     if hasattr(u, "_save_window"):
         u._save_window()
     win = c.config.get("ui_window") or {}
-    check(win.get("zoomed") is False and str(win.get("geometry", "")).startswith("1300x950"), f"9. normal window saved ({win})")
-    u._root.state("zoomed")
-    pump(u)
-    if hasattr(u, "_save_window"):
+    check(win.get("zoomed") is False and str(win.get("geometry", "")).startswith("1300x" if MAC else "1300x950"),
+          f"9. normal window saved ({win})")
+    if MAC:
+        # no "zoomed" state on a Mac: maximising fills the screen and is remembered as a size and position
+        u._zoom()
+        pump(u)
         u._save_window()
-    check((c.config.get("ui_window") or {}).get("zoomed") is True, "9. maximised window saved")
+        win = c.config.get("ui_window") or {}
+        check(win.get("zoomed") is False and str(win.get("geometry", "")).startswith(f"{u._root.winfo_screenwidth()}x"),
+              f"9. maximised window saved as its size ({win})")
+    else:
+        u._root.state("zoomed")
+        pump(u)
+        if hasattr(u, "_save_window"):
+            u._save_window()
+        check((c.config.get("ui_window") or {}).get("zoomed") is True, "9. maximised window saved")
     close(u)
 
     # 10. a folded panel says what's inside, on its title row

@@ -433,6 +433,24 @@ HE = {
     "Right-click the tray icon to open the remote, show the window, or quit.":
         "SlideQueue נשאר במגש המערכת: סגירת החלון מסתירה אותו שם, והשלט הרחוק ממשיך לעבוד.\n"
         "לחיצה ימנית על הסמל במגש פותחת את השלט, מציגה את החלון או יוצאת.",
+    # macOS (1.16.0)
+    "PowerPoint always uses presenter view on a Mac": "ב-Mac, PowerPoint מציג תמיד בתצוגת מציג",
+    "PLAYBACK ON THIS MAC": "הצגה ב-Mac הזה",
+    "Play PowerPoint files with": "הצגת קובצי PowerPoint באמצעות",
+    "Keynote files always play in Keynote. PowerPoint picks its own screens: for exact screens "
+    "with PowerPoint files, choose Keynote here, or make the presenter screen the main screen "
+    "in System Settings \u2192 Displays.":
+        "קובצי Keynote מוצגים תמיד ב-Keynote. PowerPoint בוחר את המסכים בעצמו:\n"
+        "למסכים מדויקים עם קובצי PowerPoint בחרו כאן Keynote, או הגדירו את מסך המציג\n"
+        "כמסך הראשי ב-System Settings, תחת Displays.",
+    "Start SlideQueue at Mac login (window hidden)": "הפעל את SlideQueue בכניסה ל-Mac (החלון מוסתר)",
+    "On a Mac, SlideQueue lives in the Dock: closing this window hides it and keeps serving "
+    "the web remote. Click the Dock icon to show it again; quit from the SlideQueue menu.":
+        "ב-Mac, SlideQueue נשאר ב-Dock: סגירת החלון מסתירה אותו, והשלט הרחוק ממשיך לעבוד.\n"
+        "לחיצה על הסמל ב-Dock מציגה אותו שוב; יציאה דרך התפריט של SlideQueue.",
+    "Drop PowerPoint, Keynote or PDF files here": "גררו לכאן קובצי PowerPoint, Keynote או PDF",
+    "Drop PowerPoint, Keynote or PDF files here, or add a link.":
+        "גררו לכאן קובצי PowerPoint, Keynote או PDF, או הוסיפו קישור.",
     "REMINDERS": "תזכורות",
     "Reminder reset": "התזכורת אופסה",
     "Reset Google Slides reminder": "אפס את תזכורת Google Slides",

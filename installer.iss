@@ -6,7 +6,7 @@
 ; Everything else is a plain default and may differ from the original.
 
 #ifndef AppVersion
-  #define AppVersion "1.15.0"
+  #define AppVersion "1.17.0"
 #endif
 ; 1.14.0: who publishes it. build_installer.py passes these from legacy/version.py.
 #ifndef AppPublisher

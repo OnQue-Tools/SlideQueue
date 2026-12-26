@@ -44,6 +44,8 @@ import threading
 import time
 from typing import Callable, Optional
 
+from machine_id import platform_name
+
 DISCOVERY_PORT = 8761
 BEACON_EVERY_S = 3.0
 FOUND_TTL_S = 12.0              # a found machine with no beacon and no stream for this long goes
@@ -224,6 +226,7 @@ class Fleet:
         else:                                    # our remote isn't reachable from the LAN
             msg = {"sq": 1, "id": me["id"], "name": me["name"], "lan": False, "rc": False,
                    "auth": bool(self._own_auth()), "v": self._version}
+        msg["platform"] = platform_name()             # Room Control pairs only machines of one system
         if me.get("instance"):
             msg["inst"] = me["instance"]             # tells clones sharing an id apart (see main.RUN_INSTANCE)
         return json.dumps(msg).encode()

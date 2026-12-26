@@ -153,7 +153,8 @@ SHOWN_KWARGS = {"text", "placeholder_text", "title", "value"}
 # Shown as they are in every language: symbols, brand and product names, key names.
 ALLOWED = {"", "  ", "▾", "▸", "⚙", "✕", "↑", "↓", "›", "‹", "⠿", "▶", "🔗", "SlideQueue", "onque.io",
            "ROOM CONTROL", "OnQue Room Control", "Ctrl+Shift+N", "OSC  (Companion / QLab)", "PPT", "URL", "PDF",
-           "???", "FILE", "https://", "Monitor 1", "English", "עברית", "LANGUAGE  ·  שפה"}
+           "???", "FILE", "https://", "Monitor 1", "English", "עברית", "LANGUAGE  ·  שפה",
+           "PowerPoint", "Keynote"}
 
 
 def _name(func) -> str:

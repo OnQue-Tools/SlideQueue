@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sys
 
-FONT = "Segoe UI"
+FONT = "Helvetica Neue" if sys.platform == "darwin" else "Segoe UI"
 
 # The type scale: four sizes, regular or bold. (Before 1.14.0 the window used eight sizes and an italic.)
 F_CAP = 10          # captions: help text, chips, the status bar

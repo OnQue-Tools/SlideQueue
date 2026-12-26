@@ -1,0 +1,12 @@
+# SlideQueue on macOS (Apple Silicon). Windows-only packages (pywin32, keyboard, pystray, the NDI stack)
+# are left out: the Mac build has no tray and no NDI, and talks to PowerPoint/Keynote through AppleScript.
+pymupdf
+tkinterdnd2
+Pillow
+customtkinter
+selenium
+undetected-chromedriver==3.5.5
+pyobjc-core
+pyobjc-framework-Cocoa
+pyobjc-framework-Quartz
+pyinstaller
