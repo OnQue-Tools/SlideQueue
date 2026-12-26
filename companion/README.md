@@ -5,7 +5,7 @@ previous slide, go to a slide, next deck, one arm button per deck (named, red wh
 the slide count on a button.
 
 - **File:** [`onque-slidequeue-2.0.0.tgz`](https://github.com/OnQue-Tools/SlideQueue/raw/main/companion/onque-slidequeue-2.0.0.tgz) (module 2.0.0)
-- **For:** SlideQueue 1.15.0 and Companion 4.3 or newer
+- **For:** SlideQueue 1.17.0 (Windows and Mac) and Companion 4.3 or newer
 - **SHA-256:** `e87dc092712da4e92a93566edb261fb0b047ccedd3fa9752f87ef34d22e9aed6`
 
 ## Import it in Companion

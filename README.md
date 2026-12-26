@@ -1,14 +1,20 @@
 # SlideQueue
 
-Presentation playlist and switcher for live shows. Queue PowerPoint, PDF, and Google Slides: one live at a time, on the output you choose.
+Presentation playlist and switcher for live shows, for Windows and Mac. Queue PowerPoint, PDF, and Google Slides: one live at a time, on the output you choose.
 
 Free and open source, no account required. Part of the [OnQue](https://onque.io) free tools.
 
 ## Download
 
-Current version: **1.15.0**
+Current version: **1.17.0**
 
-- **Windows:** [slidequeue-setup-win-1.15.0.exe](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.15.0/slidequeue-setup-win-1.15.0.exe)
+- **Windows:** [slidequeue-setup-win-1.17.0.exe](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.17.0/slidequeue-setup-win-1.17.0.exe)
+- **macOS** (Apple silicon, macOS 26 or newer): [slidequeue-mac-arm64-1.17.0.dmg](https://github.com/OnQue-Tools/SlideQueue/releases/download/v1.17.0/slidequeue-mac-arm64-1.17.0.dmg)
+
+The Mac version is new in 1.16.0. It is signed but not notarised by Apple, so macOS blocks it the first
+time. Open it once, then go to **System Settings > Privacy & Security**, scroll down to Security and click
+**Open Anyway**. What it does on a Mac, what is not there yet and what has been tried is in
+[CHANGES.md](CHANGES.md).
 
 All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueue/releases).
 
@@ -19,6 +25,7 @@ All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueu
 - Touch web remote with live slide numbers, from any phone or browser on your network
 - Control several SlideQueue machines from one remote, one at a time or all at once
 - A presenter screen for PDF with notes, and every deck remembers its presenter view
+- On a Mac: Keynote files too, in Keynote
 
 ## Stream Deck control (Bitfocus Companion)
 
@@ -47,6 +54,15 @@ python -m venv .venv
 .venv\Scripts\python legacy\main.py
 ```
 
+On a Mac (Apple silicon, macOS 26 or newer) with Python 3.14. PowerPoint or Keynote is needed for their decks,
+Google Chrome for web decks.
+
+```
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-mac.txt
+.venv/bin/python legacy/main.py
+```
+
 ## Build the installer
 
 Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and PyInstaller (`pip install pyinstaller`).
@@ -57,6 +73,10 @@ Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and PyInstaller (`pip in
 
 The installer is written to `installer_output\`. Code signing is optional and described at the top of
 `build_installer.py`.
+
+On a Mac, `python build_mac.py` builds `dist/SlideQueue.app` and its `.dmg`. It signs with an identity named
+"OnQue Mac Build" from a build keychain, which `mac/make_signing_identity.sh` makes; `mac_dev.sh` runs the
+whole Mac build from a PC over SSH. Both are described at the top of those files.
 
 ## Tests
 
