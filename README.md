@@ -20,6 +20,15 @@ All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueu
 - Control several SlideQueue machines from one remote, one at a time or all at once
 - A presenter screen for PDF with notes, and every deck remembers its presenter view
 
+## Stream Deck control (Bitfocus Companion)
+
+SlideQueue has a module for [Bitfocus Companion](https://bitfocus.io/companion): next and previous slide,
+go to a slide, next deck, one arm button per deck, disarm, and the slide count on a button.
+
+Download [`onque-slidequeue-2.0.0.tgz`](https://github.com/OnQue-Tools/SlideQueue/raw/main/companion/onque-slidequeue-2.0.0.tgz),
+then in Companion open **Modules**, click **Import module package** and pick the file. The full steps are
+in [companion/README.md](companion/README.md). It needs Companion 4.3 or newer.
+
 ## Help and contact
 
 More about the tools: <https://onque.io/#free-tools>
