@@ -1,0 +1,47 @@
+name: Request a feature
+description: Something you would like SlideQueue to do
+title: 'Request: '
+labels:
+- enhancement
+body:
+- type: markdown
+  attributes:
+    value: 'Thank you for writing.
+
+
+      **GitHub issues are public.** Please don''t post client names, show names, or files and screenshots
+      from a show. If you need to send a file, or you have no GitHub account, write to support@onque.io
+      instead.'
+- type: textarea
+  id: need
+  attributes:
+    label: What would you like to be able to do?
+    description: Describe the moment on a show where this would help.
+  validations:
+    required: true
+- type: textarea
+  id: today
+  attributes:
+    label: How do you manage today?
+    description: A workaround, another tool, or nothing.
+  validations:
+    required: false
+- type: input
+  id: version
+  attributes:
+    label: SlideQueue version
+    description: The number shown in About SlideQueue.
+    placeholder: 1.17.0
+  validations:
+    required: true
+- type: dropdown
+  id: system
+  attributes:
+    label: System
+    options:
+    - Windows 11
+    - Windows 10
+    - macOS
+    - Other
+  validations:
+    required: true

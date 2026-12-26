@@ -1,0 +1,55 @@
+name: Report a problem
+description: Something in SlideQueue that does not work as it should
+title: 'Problem: '
+labels:
+- bug
+body:
+- type: markdown
+  attributes:
+    value: 'Thank you for writing.
+
+
+      **GitHub issues are public.** Please don''t post client names, show names, or files and screenshots
+      from a show. If you need to send a file, or you have no GitHub account, write to support@onque.io
+      instead.'
+- type: textarea
+  id: what
+  attributes:
+    label: What happened?
+    description: And what you expected instead.
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: How to make it happen again
+    description: Step by step, as far as you know. Say if it happens every time or only sometimes.
+  validations:
+    required: false
+- type: input
+  id: version
+  attributes:
+    label: SlideQueue version
+    description: The number shown in About SlideQueue.
+    placeholder: 1.17.0
+  validations:
+    required: true
+- type: dropdown
+  id: system
+  attributes:
+    label: System
+    options:
+    - Windows 11
+    - Windows 10
+    - macOS
+    - Other
+  validations:
+    required: true
+- type: input
+  id: extra
+  attributes:
+    label: What was playing
+    description: The kind of deck (PowerPoint, Keynote, Google Slides, PDF, web link) and, if it matters,
+      the version of that program. Also say if a Stream Deck / Companion or the web remote was in use.
+  validations:
+    required: false
