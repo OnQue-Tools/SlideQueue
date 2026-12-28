@@ -263,6 +263,8 @@ def test_status_has_room_control_fields():
         assert res["room_control"] is False, res["room_control"]
         assert res["version"] == VERSION, res["version"]
         assert res["platform"] == THIS_SYSTEM, res.get("platform")
+        import version                                         # which build this is, beside the version
+        assert res["build"] == version.BUILD, res.get("build")
         ev = read_first_event(s.port)
         assert ev["type"] == "state" and ev["watch_folder"] == os.path.abspath(s.dir), ev
         assert ev["room_control"] is False and ev["version"] == VERSION, ev

@@ -19,6 +19,9 @@ No Chrome is started. The notes page is a stand-in with what was measured on Goo
   V5  An error half way leaves the driver on the show's window (slide keys go there).
   V6  The notes page is given time to draw before it is set.
   V7  A notes window that is still taking its size (just maximised) is not set until it holds still.
+  V8  Google's notes window puts its divider back in the middle once, a moment after it appears (measured
+      2026-12-27, Chrome 159: 0.12 to 0.15 s after its content shows, 4 of 4). A view set before that was
+      undone: the owner's saved divider did not come back on his Mac. The view is there when setting returns.
   P1  Save view on a web deck reads the notes window and answers with both values.
   P2  Save view with no notes window answers with the reason and no values.
   P3  Going on air: the saved view is applied after the slide is on the output; a failure does not stop it.
@@ -55,9 +58,15 @@ NS = types.SimpleNamespace
 class NotesPage:
     """Google's notes page as measured. *left*: the notes are left of the divider (a right-to-left page)."""
 
-    def __init__(self, width=1508, share=0.5, presses=0, left=True, ready_after=0, growing=()):
+    def __init__(self, width=1508, share=0.5, presses=0, left=True, ready_after=0, growing=(), snaps_back=None,
+                 snaps_after_drag=None):
         self.width, self.left, self.presses, self.ready_after = width, left, presses, ready_after
         self.growing = list(growing)              # widths the window passes through before it is its full size
+        self.snaps_back = snaps_back              # seconds after its content shows: the divider goes to the middle
+        self.shown_at = None
+        self.snapped = False
+        self.snaps_after_drag = snaps_after_drag  # ... or right after this many drags, before the next look
+        self.drags = 0
         self.x = self._x_of(share)
         self.put = [self.x]                       # every place the divider was truly put
         self.wild = 0                             # drags that landed somewhere unrelated
@@ -68,20 +77,33 @@ class NotesPage:
     def share(self):
         return self.x / self.width if self.left else 1 - self.x / self.width
 
+    def _snap(self):
+        if self.snaps_back is None or self.snapped:
+            return
+        if self.shown_at is None:
+            self.shown_at = time.monotonic()
+        if time.monotonic() - self.shown_at >= self.snaps_back:
+            self.x, self.snapped = self.width / 2, True
+
     def state(self):
         if self.ready_after > 0:
             self.ready_after -= 1
             return None
+        self._snap()
         if self.growing:                          # still being maximised: the same share of a smaller window
             w = self.growing.pop(0)
             return {"scale": 1.15 ** self.presses, "x": self.x * w / self.width, "width": w, "notesLeft": self.left}
         return {"scale": 1.15 ** self.presses, "x": self.x, "width": self.width, "notesLeft": self.left}
 
     def drag(self, target):
+        self._snap()
         share = target / self.width if self.left else 1 - target / self.width
         if 0.359 <= share <= 0.782:
             self.x = target + 0.8
             self.put.append(self.x)
+            self.drags += 1
+            if self.drags == self.snaps_after_drag:
+                self.x, self.snapped = self.width / 2, True
         else:                                     # as seen: 300 asked, 588 got; 60 asked, 658 got
             self.x = self.width / 2 + (self.width / 2 - target) * 0.31
             self.wild += 1
@@ -179,6 +201,34 @@ def test_v7_a_window_still_taking_its_size_is_not_set_until_it_holds_still():
         assert web_decks.apply_notes_view(Driver(page), {"zoom": 1, "split": 0.62}) is True
         assert not page.growing, "it was set while the window was still growing"
         assert abs(page.share() - 0.62) < 0.0003 and page.wild == 0, (page.share(), page.wild)
+
+
+def test_v8_the_view_is_there_after_googles_window_put_its_divider_back():
+    for left in (True, False):
+        for after in (0.0, 0.03, 0.08, 0.14, 0.3):
+            for view in ({"split": 0.7}, {"zoom": 0, "split": 0.3591}, {"zoom": 2, "split": 0.62}):
+                if view["split"] < 0.36:
+                    view = dict(view, split=0.37)
+                page = NotesPage(share=0.5, left=left, snaps_back=after)
+                ok = web_decks.apply_notes_view(Driver(page), view)
+                assert page.snapped, f"setting returned before the window's own move ({after} s) was seen"
+                assert ok is True, (left, after, view)
+                assert abs(page.share() - view["split"]) < 0.0015, (left, after, view, page.share())
+                assert page.presses == view.get("zoom", 0), (left, after, view, page.presses)
+                assert page.wild == 0
+
+
+def test_v8_also_when_the_window_moves_it_right_after_any_one_drag():
+    """Seen on the real page: the move fell right after the last step, the look that followed took the
+    middle for the place the divider was put, and the view was reported as set."""
+    for left in (True, False):
+        for view in ({"split": 0.7}, {"zoom": 1, "split": 0.6044}, {"zoom": -1, "split": 0.4}):
+            for n in range(1, 8):
+                page = NotesPage(share=0.5, left=left, snaps_after_drag=n)
+                ok = web_decks.apply_notes_view(Driver(page), view)
+                assert ok is True, (left, view, n)
+                assert abs(page.share() - view["split"]) < 0.0015, (left, view, n, page.share())
+                assert page.presses == view.get("zoom", 0)
 
 
 class Stage:

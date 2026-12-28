@@ -1,6 +1,6 @@
 """
-test_mac_ui.py — the window and Settings on each system: on a Mac the "Play PowerPoint files with" choice, no NDI,
-Mac wording, the Mac font; on Windows nothing changes. Builds the real window (needs a display: on the Mac run it
+test_mac_ui.py — the window and Settings on each system: on a Mac the "Play PowerPoint files with" choice, NDI
+with what a Mac needs for it, the Permissions page, Mac wording, the Mac font; on Windows nothing changes. Builds the real window (needs a display: on the Mac run it
 in the GUI session):
 
     python legacy/test_mac_ui.py
@@ -68,6 +68,20 @@ def texts(widget) -> list:
     return found
 
 
+def count(widget, kind, wanted) -> int:
+    """How many widgets of *kind* below *widget* show a text that *wanted* accepts. (texts() has a button's
+    or a label's text twice: its own and its inner label's.)"""
+    n = 0
+    for child in widget.winfo_children():
+        if isinstance(child, kind):
+            try:
+                n += 1 if wanted(str(child.cget("text"))) else 0
+            except Exception:                                      # noqa: BLE001
+                pass
+        n += count(child, kind, wanted)
+    return n
+
+
 def build(config=None):
     c = Controller(config)
     u = ui.PlaylistUI(playlist=Playlist(), controller=c)
@@ -82,8 +96,8 @@ def test_settings_sections_follow_the_system():
         pump(u)
         shown = texts(u._settings_dlg)
         if MAC:
-            assert "PLAYBACK ON THIS MAC" in shown and "NDI output" not in shown, shown
-            assert "CLICKER" not in shown, shown
+            assert "PLAYBACK ON THIS MAC" in shown and "NDI output" in shown, shown   # NDI on a Mac: 1.16.0
+            assert "CLICKER" in shown, shown        # 1.16.0: the clicker works in other programs on a Mac too
             assert "Start SlideQueue at Mac login (window hidden)" in shown, shown
         else:
             assert "NDI output" in shown and "PLAYBACK ON THIS MAC" not in shown, shown
@@ -93,10 +107,58 @@ def test_settings_sections_follow_the_system():
         u._root.destroy()
 
 
-def test_presenter_view_note_only_on_a_mac():
+def test_ndi_page_says_what_this_system_needs():
     u, _ = build()
     try:
-        assert ("PowerPoint always uses presenter view on a Mac" in texts(u._root)) is MAC
+        u._open_settings()
+        pump(u)
+        shown = texts(u._settings_dlg)
+        assert "ndi" in u._settings_dlg.settings["pages"] and "ndi_enabled" in u._settings_dlg.settings["vars"]
+        permission = count(u._settings_dlg, ui.ctk.CTkLabel, lambda s: s.startswith("Screen Recording:"))
+        if MAC:
+            import ndi_mac
+            assert [s for s in shown if "this Mac’s name" in s] and not [s for s in shown if "this PC’s name" in s]
+            assert permission == 1, permission                 # allowed or not: said before NDI is switched on
+            assert ndi_mac.MONTHLY_NOTE in shown, shown
+        else:
+            assert [s for s in shown if "this PC’s name" in s] and not [s for s in shown if "this Mac’s name" in s]
+            assert not permission and not [s for s in shown if "once a month" in s], shown
+    finally:
+        u._root.destroy()
+
+
+def test_permissions_page_is_on_a_mac_only():
+    import mac_permissions
+    u, _ = build()
+    try:
+        u._open_settings()
+        pump(u)
+        shown = texts(u._settings_dlg)
+        pages = u._settings_dlg.settings["pages"]
+        if not MAC:
+            assert "permissions" not in pages and "Permissions" not in shown, shown
+            assert "Open in System Settings" not in shown
+            return
+        assert "permissions" in pages and "Permissions" in shown, shown
+        assert mac_permissions.INTRO in shown
+        states = set(mac_permissions.STATE_TEXT.values())
+        for p in mac_permissions.PERMISSIONS:
+            assert p["name"] in shown, p["name"]
+            assert p["access"] in shown, p["key"]
+            assert "SlideQueue uses it for: " + p["uses"] in shown, p["key"]
+            assert "Without it: " + p["without"] in shown, p["key"]
+        page = pages["permissions"]
+        assert count(page, ui.ctk.CTkLabel, lambda s: s in states) == len(mac_permissions.PERMISSIONS)
+        assert count(page, ui._Button, lambda s: s == "Open in System Settings") == len(mac_permissions.PERMISSIONS)
+    finally:
+        u._root.destroy()
+
+
+def test_no_note_that_powerpoint_always_uses_presenter_view():
+    # 1.16.0: with presenter view off PowerPoint plays without it on a Mac too (a show in a window, full screen).
+    u, _ = build()
+    try:
+        assert not [s for s in texts(u._root) if "always uses presenter view" in s], texts(u._root)
     finally:
         u._root.destroy()
 

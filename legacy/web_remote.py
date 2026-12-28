@@ -130,6 +130,11 @@ REMOTE_HTML = r'''<!doctype html>
             cursor:pointer; user-select:none;}
   .together input{width:18px; height:18px; accent-color:var(--blue); margin:0;}
   .together.on{border-color:var(--blue); color:var(--blue-text); background:var(--blue-fill);}
+  .together.alone.on{border-color:#f59e0b; color:#f59e0b; background:rgba(245,158,11,.12);}
+  .together.alone input{accent-color:#f59e0b;}
+  .alonebar{margin:8px 12px 0; padding:8px 12px; border:1px solid #f59e0b; border-radius:8px; color:#f59e0b;
+            background:rgba(245,158,11,.10); font-size:13px; font-weight:600;}
+  .alonebar[hidden]{display:none;}
 
   /* disconnected → grey everything so stale state can't read as live. "stale" = the machine
      being driven is out of reach (the strip stays usable to switch); "hostdown" = this page's
@@ -183,6 +188,7 @@ REMOTE_HTML = r'''<!doctype html>
   </header>
 
   <div id="machines" class="machines" hidden></div>
+  <div id="alonebar" class="alonebar" hidden>This machine works alone: other machines can't control it, and it doesn't control them.</div>
 
   <div class="transport">
     <span id="drivename" class="drive-name" hidden></span>
@@ -199,6 +205,9 @@ REMOTE_HTML = r'''<!doctype html>
     <button id="saveview" title="Save this deck's Presenter View or notes window (dividers and notes text) for its next Arm" disabled>Save view</button>
     <label id="togetherbox" class="together" hidden title="The slide, Go, Next and Disarm buttons also go to every ticked machine">
       <input id="together" type="checkbox"> <span id="togetherlabel">Send to ticked</span>
+    </label>
+    <label id="alonebox" class="together alone" title="Other machines can't control this one, and it doesn't control them">
+      <input id="alone" type="checkbox"> <span>Work alone</span>
     </label>
   </div>
 
@@ -270,9 +279,11 @@ REMOTE_HTML = r'''<!doctype html>
     if(m==="local") return (fleet.self&&fleet.self.name) || "This PC";
     var i=machineInfo(m); return i ? i.name : m;
   }
+  // Work alone (1.16.0): the machine this page comes from takes no command from another SlideQueue and sends none.
+  function alone(){ return !!(localState && localState.alone); }
   function targets(){
     var t=[mid];
-    if(together) ticked.forEach(function(x){ if(t.indexOf(x)<0 && (x==="local"||machineInfo(x))) t.push(x); });
+    if(together && !alone()) ticked.forEach(function(x){ if(t.indexOf(x)<0 && (x==="local"||machineInfo(x))) t.push(x); });
     return t;
   }
 
@@ -299,6 +310,10 @@ REMOTE_HTML = r'''<!doctype html>
   }
 
   function render(){
+    var al = alone();
+    document.getElementById("alone").checked = al;
+    document.getElementById("alonebox").classList.toggle("on", al);
+    document.getElementById("alonebar").hidden = !al;
     renderMachines();
     if(!state){ renderEmpty(); return; }
     var live = state.active_index>=0 ? (state.queue[state.active_index]||null) : null;
@@ -342,7 +357,7 @@ REMOTE_HTML = r'''<!doctype html>
     var nbox=document.getElementById("d-ndi");
     if(!n.available){
       nbox.querySelectorAll("input,select").forEach(function(x){ x.disabled=true; });
-      document.getElementById("n-stat").textContent="NDI isn't available on this PC";
+      document.getElementById("n-stat").textContent="NDI isn't available on this computer";
       document.getElementById("n-stat").className="dsum nstat";
     } else {
       nbox.querySelectorAll("input,select").forEach(function(x){ x.disabled=false; });
@@ -387,7 +402,8 @@ REMOTE_HTML = r'''<!doctype html>
     if(!i) return {name:m, stat:"gone", cls:"bad", slide:""};
     if(i.status!=="online") return {name:i.name, stat:i.status, cls:"bad", slide:""};
     var cls = i.live_state==="LIVE"?"live":(i.live_state==="LOADING"?"loading":"");
-    return {name:i.name, stat: i.live_name ? (i.live_state+" \u00b7 "+i.live_name) : "idle", cls:cls,
+    return {name:i.name, stat: (i.live_name ? (i.live_state+" \u00b7 "+i.live_name) : "idle")
+                               + (i.alone ? " \u00b7 works alone" : ""), cls:cls,
             slide: i.slide&&i.slide.count ? (i.slide.current+"/"+i.slide.count) : ""};
   }
   function renderMachines(){
@@ -400,10 +416,11 @@ REMOTE_HTML = r'''<!doctype html>
     document.getElementById("togetherbox").hidden = !many;
     document.getElementById("drivename").textContent = machineName(mid)+":";
     var others = targets().length - 1;
-    document.getElementById("togetherbox").classList.toggle("on", together);
+    document.getElementById("togetherbox").classList.toggle("on", together && !alone());
     document.getElementById("together").checked = together;
+    document.getElementById("together").disabled = alone();
     document.getElementById("togetherlabel").textContent =
-      together ? ("Also to "+others+" ticked") : "Send to ticked";
+      alone() ? "Not sent: works alone" : (together ? ("Also to "+others+" ticked") : "Send to ticked");
     strip.innerHTML="";
     if(!many) return;
     ids.forEach(function(m){
@@ -565,6 +582,13 @@ REMOTE_HTML = r'''<!doctype html>
   document.getElementById("disarm").addEventListener("click", function(){ cmd("/deck/disarm",{}); });
   // never to the ticked machines: a view is saved for the deck on the screen you are looking at
   document.getElementById("saveview").addEventListener("click", function(){ post("/deck/save-view",{}); });
+  // always to the machine this page comes from, never to the one being driven through it
+  document.getElementById("alone").addEventListener("change", function(e){
+    fetch("/machine/alone", {method:"POST", headers:hdrs(), body:JSON.stringify({on: !!e.target.checked})})
+      .then(function(r){ return r.json().catch(function(){ return {ok:false, error:"bad response"}; }); })
+      .then(function(res){ if(!res.ok){ toast(res.error||"rejected"); render(); } })
+      .catch(function(){ toast("network error"); render(); });
+  });
   document.getElementById("together").addEventListener("change", function(e){
     together=e.target.checked; save("sq.together", together); render(); });
 

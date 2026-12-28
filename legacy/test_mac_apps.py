@@ -164,6 +164,149 @@ def test_write_that_did_not_take_says_full_disk_access():
     assert calls == ["export", "import", "export"]
 
 
+# ── Keynote's presenter display: a deck's saved layout (1.16.0) ───────────────
+# Keynote 16 keeps the layout in its settings, for every deck together: the "configuration sets" (which items
+# are shown, the notes size, each item's place once one was moved) and which set is in use. Measured on the
+# build Mac, 2026-12-26: Keynote writes a change the moment it is made, and takes a set written from outside
+# at the next show, while it runs.
+
+SETS = "KNMacPresenterDisplayConfigurationSets"
+ACTIVE = "KNMacPresenterDisplayActiveConfigurationSet"
+LAYOUT = {"sets": [{"ConfigurationSetUUID": "5BB0", "ConfigurationSetLocked": False,
+                    "ConfigurationSetConfigurationData": [{
+                        "PresenterNotesTextScaleFactor": 2.0, "Version": 1,
+                        "VisibleElementIdentifiers": ["KNMacPresenterDisplayCurrentSlideElementIdentifier",
+                                                      "KNMacPresenterDisplayPresenterNotesElementIdentifier"],
+                        "Metrics": {"HasCustomMetrics": True, "Metrics": {
+                            "KNMacPresenterDisplayTimerElementIdentifier": "{{838.28, 663.36}, {388, 60}}"}}}]}],
+          "active": "5BB0"}
+OWN = {"sets": [{"ConfigurationSetUUID": "5BB0", "ConfigurationSetConfigurationData": [{
+    "PresenterNotesTextScaleFactor": 1.0, "Version": 1,
+    "VisibleElementIdentifiers": ["KNMacPresenterDisplayCurrentSlideElementIdentifier"]}]}], "active": "5BB0"}
+
+
+class FakeDefaults:
+    """Keynote's settings behind the `defaults` tool: export, import (merges, as the tool does) and delete."""
+    def __init__(self, prefs=None, access=True):
+        self.prefs = dict(prefs if prefs is not None else {"Other": 1, SETS: OWN["sets"], ACTIVE: OWN["active"]})
+        self.access = access                       # False: macOS 27 without Full Disk Access
+        self.calls = []
+
+    def __call__(self, args, input=None, capture_output=False, timeout=None):
+        assert args[0] == "defaults" and args[2] == "com.apple.Keynote", args
+        self.calls.append(args[1] if args[1] != "delete" else "delete " + args[3])
+        if args[1] == "export":
+            return _Done(plistlib.dumps(self.prefs if self.access else {}))
+        if args[1] == "import" and self.access:
+            self.prefs.update(plistlib.loads(input))
+        if args[1] == "delete" and self.access:
+            self.prefs.pop(args[3], None)
+        return _Done()
+
+
+def test_read_view_gives_keynotes_layout():
+    from keynote_screens import read_view
+    run = FakeDefaults()
+    assert read_view(run=run) == OWN
+    assert run.calls == ["export"]
+
+
+def test_read_view_of_a_keynote_whose_layout_was_never_touched():
+    from keynote_screens import read_view
+    assert read_view(run=FakeDefaults({"Other": 1})) == {"sets": None, "active": None}
+
+
+def test_read_view_without_full_disk_access_says_so():
+    import subprocess
+    from keynote_screens import NeedsFullDiskAccess, read_view
+    exc = raises(NeedsFullDiskAccess, read_view, run=FakeDefaults(access=False))
+    assert str(exc) == ("SlideQueue needs Full Disk Access for Keynote's presenter display: "
+                        "System Settings → Privacy & Security → Full Disk Access"), str(exc)
+
+    def held(args, input=None, capture_output=False, timeout=None):
+        raise subprocess.TimeoutExpired(args, timeout)
+    assert "Full Disk Access" in str(raises(NeedsFullDiskAccess, read_view, run=held))
+
+
+def test_write_view_changes_the_layout_and_nothing_else():
+    from keynote_screens import read_view, write_view
+    run = FakeDefaults({"Other": 1, "PlaybackDisplayAllocations": {"ShowPlayback": []},
+                        SETS: OWN["sets"], ACTIVE: OWN["active"]})
+    write_view(LAYOUT, run=run)
+    assert run.prefs == {"Other": 1, "PlaybackDisplayAllocations": {"ShowPlayback": []},
+                         SETS: LAYOUT["sets"], ACTIVE: LAYOUT["active"]}, run.prefs
+    assert run.calls == ["export", "import", "export"]               # read back
+    assert read_view(run=run) == LAYOUT
+
+
+def test_write_view_of_a_layout_that_was_never_touched_removes_it():
+    # giving Keynote back a layout it did not have yet: the two settings go, Keynote shows its own default
+    from keynote_screens import write_view
+    run = FakeDefaults({"Other": 1, SETS: LAYOUT["sets"], ACTIVE: LAYOUT["active"]})
+    write_view({"sets": None, "active": None}, run=run)
+    assert run.prefs == {"Other": 1}, run.prefs
+
+
+def test_write_view_that_did_not_take_says_full_disk_access():
+    from keynote_screens import NeedsFullDiskAccess, write_view
+    exc = raises(NeedsFullDiskAccess, write_view, LAYOUT, run=FakeDefaults(access=False))
+    assert "Keynote's presenter display" in str(exc)
+
+
+def test_a_layout_passes_through_the_settings_file_unchanged():
+    # it is kept in SlideQueue's settings (JSON) and must come back exactly as Keynote wrote it
+    import json
+    from keynote_screens import read_view, write_view
+    run = FakeDefaults({SETS: LAYOUT["sets"], ACTIVE: LAYOUT["active"]})
+    kept = json.loads(json.dumps(read_view(run=run)))
+    run2 = FakeDefaults({"Other": 1})
+    write_view(kept, run=run2)
+    assert plistlib.dumps(run2.prefs[SETS]) == plistlib.dumps(LAYOUT["sets"])
+
+
+def test_keynotes_own_layout_is_remembered_in_a_file():
+    # while a deck's saved layout is in Keynote, Keynote's own waits in a file: it survives a SlideQueue that
+    # was cut short in the middle of a show
+    import tempfile
+    from keynote_screens import forget_own, pending_own, remember_own
+    path = os.path.join(tempfile.mkdtemp(prefix="sq_kn_"), "sub", "keynote_own_view.json")
+    assert pending_own(path) is None
+    remember_own(path, OWN)
+    assert pending_own(path) == OWN
+    remember_own(path, {"sets": None, "active": None})
+    assert pending_own(path) == {"sets": None, "active": None}
+    forget_own(path)
+    assert pending_own(path) is None
+    forget_own(path)                                                 # twice is fine
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("{ not json")
+    assert pending_own(path) is None                                 # a broken file is no layout
+
+
+@mac_only
+def test_keynotes_layout_for_real_is_written_and_given_back():
+    """Keynote's real settings: read the layout, write a changed one, read it back, give the first one back.
+    Needs Full Disk Access for the program that runs it (over SSH the Mac's Remote Login has it)."""
+    import copy
+    from keynote_screens import read_view, write_view
+    own = read_view()
+    other = copy.deepcopy(own)
+    if other["sets"]:
+        data = other["sets"][0]["ConfigurationSetConfigurationData"][0]
+        data["PresenterNotesTextScaleFactor"] = 1.0 if data.get("PresenterNotesTextScaleFactor") == 2.0 else 2.0
+    else:
+        other = {"sets": [{"ConfigurationSetUUID": "SQ-TEST", "ConfigurationSetVersion": 1,
+                           "ConfigurationSetConfigurationData": [{"Version": 1,
+                                                                  "PresenterNotesTextScaleFactor": 2.0}]}],
+                 "active": "SQ-TEST"}
+    try:
+        write_view(other)
+        assert read_view() == other
+    finally:
+        write_view(own)
+    assert read_view() == own
+
+
 @mac_only
 def test_write_for_real_and_restore():
     import subprocess
@@ -321,6 +464,37 @@ def test_keynote_next_prev():
     assert "show next" in s.last("next") and "show previous" in s.last("prev")
 
 
+def test_keynote_turns_the_slide_while_its_show_is_hidden():
+    """1.16.0: with one screen Keynote hides its show when another program comes in front (the clicker's case)
+    and answers "show next" with "No window" (-1708), measured with the real Keynote. It still takes a slide
+    number, so Next and Previous go to the slide after and before."""
+    from mac_script import ScriptError
+    gone = ScriptError("Keynote got an error: No window", -1708)
+    deck, s = started_keynote({"next": [gone], "prev": [gone], "position": ["4,10,true"]})
+    deck.next()
+    assert "to slide 5 of" in s.last("goto"), s.names()
+    deck.prev()
+    assert "to slide 3 of" in s.last("goto"), s.names()
+    # at either end there is no slide to go to: nothing is sent
+    for at, turn in (("10,10,true", deck.next), ("1,10,true", deck.prev)):
+        s.answers["position"] = [at]
+        sent = s.names().count("goto")
+        turn()
+        assert s.names().count("goto") == sent, s.names()
+
+
+def test_keynote_any_other_refusal_of_next_is_still_reported():
+    from mac_script import ScriptError
+    deck, s = started_keynote({"next": [ScriptError("Keynote got an error: boom", -2700)]})
+    try:
+        deck.next()
+    except ScriptError as exc:
+        assert exc.code == -2700
+    else:
+        raise AssertionError("the error was swallowed")
+    assert "goto" not in s.names(), s.names()
+
+
 def test_keynote_goto_is_clamped():
     deck, s = started_keynote()                       # 10 slides
     deck.goto(42)
@@ -352,6 +526,16 @@ def test_keynote_ended_show_reads_as_last_slide():
     deck, s = started_keynote()
     s.answers["position"] = ["4,10,false"]
     assert deck.position() == Position(10, 10, False)
+
+
+def test_keynote_says_when_its_show_is_over():
+    """Esc in Keynote, or a click past the last slide: SlideQueue must hear of it (test_show_ended.py)."""
+    deck, s = started_keynote()
+    deck.position()
+    assert deck.show_over is False
+    s.answers["position"] = ["4,10,false"]
+    deck.position()
+    assert deck.show_over is True
 
 
 def test_keynote_windows_are_read_from_system_events():
@@ -463,7 +647,8 @@ def WIN(role, x, y, w, h):
 
 def powerpoint(answers: dict, *, keys=None, opened=None):
     from mac_decks import PowerPointDeck
-    base = {"find doc": ["1"], "running": ["true"], "start": [""], "position": ["1,20,true"]}
+    base = {"find doc": ["1"], "running": ["true"], "start": [""], "position": ["1,20,true"],
+            "direction": ["left to right"]}
     base.update(answers)
     s = FakeScript(base)
     rec = opened if opened is not None else []
@@ -479,6 +664,185 @@ def started_powerpoint(answers: dict = None, keys=None):
     return deck, s
 
 
+def ticking_powerpoint(answers: dict):
+    """A PowerPoint deck whose clock moves a second at each look."""
+    from mac_decks import PowerPointDeck
+    base = {"find doc": ["1"], "running": ["true"], "start": ["pressed"], "position": ["1,20,true"],
+            "direction": ["left to right"]}
+    base.update(answers)
+    s = FakeScript(base)
+    deck = PowerPointDeck(script=s, opener=lambda b, p: None, clock=FakeClock(step=1.0), sleep=_noop,
+                          keys=lambda n, script=None: None)
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    return deck, s
+
+
+def test_powerpoint_start_presses_only_with_powerpoint_in_front_and_no_show_yet():
+    """1.16.0: the show is started with a key (Option+Return), and a key goes to whatever program is in front.
+    Found with the built app: another program (SlideQueue's own Chrome, just started) took the front in that
+    half second, the key was lost and the deck stayed "loading" for 3 minutes."""
+    deck, s = ticking_powerpoint({})
+    deck.start(cancelled=lambda: False)
+    start = s.last("start")
+    assert "key code 36 using option down" in start
+    assert "frontmost" in start and start.index("frontmost") < start.index("key code 36"), start
+    # Who is in front is asked in the step that presses the key (see the next test). At the first show after
+    # SlideQueue started (two screens, 2026-12-26) a script through System Events took up to 5 s: the start
+    # script has 15 s for that.
+    assert "count of slide show windows" in start and start.index("count of slide show windows") < start.index("activate")
+    assert s.names().count("start") == 1                       # the show came up: pressed once
+
+
+def test_the_start_key_is_pressed_by_what_checked_that_powerpoint_is_in_front():
+    """Measured on the build Mac with two screens (2026-12-26, 5 of 8 starts of SlideQueue): PowerPoint said it
+    was in front, System Events took 2.5 s to press the key, and SlideQueue's own Chrome, warming up, took the
+    front meanwhile. The key went to Chrome and the first show came 20 s late. So System Events itself says
+    which program is in front, in the step that presses the key."""
+    deck, s = powerpoint({"start": ["pressed"]})
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    deck.start(cancelled=lambda: False)
+    start = s.last("start")
+    events = start.index('tell application "System Events"')
+    assert events < start.index("frontmost is true") < start.index("key code 36 using option down"), start
+    assert "com.microsoft.Powerpoint" in start[events:], start
+    assert "to set inFront to frontmost" not in start, start    # PowerPoint's own word, 2.5 s before the key
+    # While one program hands the front to another, macOS has none in front for a moment and the question
+    # fails ("Can't get process 1 whose frontmost = true. Invalid index", 1 of 5 starts): that is "not in
+    # front", to be tried again, and not a failed open. Any other error is still an error.
+    assert "on error msg number n" in start and "if n is -1719 then return \"not in front\"" in start, start
+    assert "error msg number n" in start.split("-1719")[1], start
+    assert start.rindex("end try") < start.index("key code 36"), start      # a refused key is not swallowed
+
+
+def test_powerpoint_start_tries_again_at_once_when_powerpoint_was_not_in_front():
+    from mac_decks import Position
+    deck, s = ticking_powerpoint({"start": ["not in front", "not in front", "pressed"],
+                                  "position": ["0,20,false"] * 4 + ["1,20,true"]})
+    assert deck.start(cancelled=lambda: False) == Position(1, 20, True)
+    assert s.names().count("start") == 3, s.names()            # no key was pressed the first two times
+
+
+def test_powerpoint_start_presses_again_only_after_a_long_while_without_a_show():
+    """A key that was pressed with PowerPoint in front is not repeated in a hurry: a big deck takes its time,
+    and a second Option+Return would land in the show."""
+    from mac_decks import Position, START_AGAIN_S
+    assert START_AGAIN_S >= 15
+    deck, s = ticking_powerpoint({"position": ["0,20,false"] * 6 + ["1,20,true"]})      # up after a few seconds
+    assert deck.start(cancelled=lambda: False) == Position(1, 20, True)
+    assert s.names().count("start") == 1, s.names()
+    deck, s = ticking_powerpoint({"position": ["0,20,false"] * 40 + ["1,20,true"]})     # nothing for a long while
+    assert deck.start(cancelled=lambda: False) == Position(1, 20, True)
+    assert s.names().count("start") >= 2, s.names()
+    deck, s = ticking_powerpoint({"position": ["0,20,true"] * 60 + ["1,20,true"]})      # a show window, no slide yet
+    assert deck.start(cancelled=lambda: False) == Position(1, 20, True)
+    assert s.names().count("start") == 1, s.names()
+
+
+def test_powerpoint_start_survives_answers_that_come_too_late():
+    """Measured on two screens: at the first show after SlideQueue starts, one script can take 5 s. An answer
+    that comes too late while the show is starting is "not yet", not a failed open."""
+    from mac_decks import Position
+    from mac_script import ScriptTimeout
+    late = ScriptTimeout("no answer in 5 s")
+    deck, s = ticking_powerpoint({"start": [late, "pressed"],
+                                  "position": ["0,20,false", late, "0,20,true", late, "1,20,true"]})
+    assert deck.start(cancelled=lambda: False) == Position(1, 20, True)
+
+
+def test_an_open_survives_a_look_that_is_not_answered_in_time():
+    from mac_script import ScriptTimeout
+    late = ScriptTimeout("no answer in 5 s")
+    deck, s = keynote({"find doc": ["", late, "K1"], "running": ["true", late, "true"]})     # the 2nd: in the wait
+    deck.open("/x/talk.key", cancelled=lambda: False)
+    assert deck.doc_id == "K1"
+    deck, s = powerpoint({"find doc": ["0", late, "1"]})
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    assert s.names().count("find doc") == 3
+
+
+def _limits(spy):
+    """The time limit each script was given, by the first word of its name."""
+    got = {}
+    for name, limit in spy:
+        got.setdefault(name.split()[0], []).append(limit)
+    return got
+
+
+def _timed(inner):
+    """Wrap a fake script: (name, time limit) of every call, in order."""
+    seen = []
+
+    def run(script, timeout=5.0):
+        seen.append((script.lstrip().splitlines()[0][len("-- sq:"):].strip(), timeout))
+        return inner(script, timeout=timeout)
+    return run, seen
+
+
+def test_what_goes_through_system_events_gets_time_for_a_late_answer():
+    """Measured with two screens (build Mac, 2026-12-26): PowerPoint lets System Events wait about 5 s for its
+    windows around a show's start. Cut off at 5 s, the saved view was not applied ("no answer in 5 s") and macOS
+    put up its Accessibility warning for SlideQueue, although the permission was given. So these get 15 s."""
+    from mac_decks import PowerPointDeck, type_digits
+    inner = FakeScript({"find doc": ["1"], "running": ["true"], "start": ["pressed"], "position": ["1,20,true"],
+                        "direction": ["left to right"],
+                        "ppt windows": ["slides\t0\t0\t1920\t1080\npresenter\t0\t0\t1920\t1080\n"],
+                        "windows": ["a\t0\t0\t1920\t1080\nb\t1920\t0\t1920\t1080\n"]})
+    run, seen = _timed(inner)
+    deck = PowerPointDeck(script=run, opener=lambda b, p: None, clock=FakeClock(), sleep=_noop,
+                          keys=lambda n, script=None: None)
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    deck.windows()
+    deck.move_window("presenter", 0, 0)
+    type_digits(12, script=run)
+    limits = _limits(seen)
+    for name in ("windows", "move", "type"):
+        assert limits[name] and min(limits[name]) >= 15, (name, limits[name])
+
+
+def test_presenter_view_gets_time_for_a_late_answer():
+    from mac_decks import PowerPointDeck
+    pv = FakePresenterView(left=620, right=255, zoom=100)
+    run, seen = _timed(pv)
+    deck = PowerPointDeck(script=run, clock=FakeClock(), sleep=_noop)
+    assert deck.apply_view({"split": 0.6, "notes": 0.5, "zoom": 133}) is True
+    limits = _limits(seen)["view"]
+    assert len(limits) >= 3 and min(limits) >= 15, limits
+
+
+def test_keynote_windows_get_time_for_a_late_answer():
+    inner = FakeScript({"find doc": ["K1"], "running": ["true"], "position": ["1,10,true"],
+                        "windows": ["Slide 1\t-1920\t0\t1920\t1080\n"]})
+    run, seen = _timed(inner)
+    from mac_decks import KeynoteDeck
+    deck = KeynoteDeck(script=run, opener=lambda b, p: None, clock=FakeClock(), sleep=_noop)
+    deck.windows()
+    assert min(_limits(seen)["windows"]) >= 15, seen
+
+
+def test_an_error_while_opening_is_still_an_error():
+    from mac_script import ScriptError
+    deck, s = keynote({"find doc": ["", ScriptError("Keynote got an error: boom", -2700)]})
+    try:
+        deck.open("/x/talk.key", cancelled=lambda: False)
+    except ScriptError as exc:
+        assert exc.code == -2700
+    else:
+        raise AssertionError("the error was swallowed")
+
+
+def test_powerpoint_start_gives_up_pressing_after_a_few_times():
+    from mac_decks import START_PRESSES
+    from mac_decks import OpenStalled
+    deck, s = ticking_powerpoint({"start": ["not in front"], "position": ["0,20,false"]})
+    try:
+        deck.start(cancelled=lambda: False)
+    except OpenStalled:                                        # as before: no show for 3 minutes ends the wait
+        pass
+    else:
+        raise AssertionError("a show that never came was reported as started")
+    assert s.names().count("start") == START_PRESSES, s.names().count("start")
+
+
 def test_powerpoint_open_waits_for_the_presentation():
     opened = []
     deck, s = powerpoint({"find doc": ["0", "0", "1"]}, opened=opened)
@@ -487,10 +851,42 @@ def test_powerpoint_open_waits_for_the_presentation():
     assert s.names().count("find doc") == 3 and '"Deck one.pptx"' in s.last("find doc")
 
 
-def test_powerpoint_start_always_uses_presenter_view():
+# Left to right (1.16.0, as on Windows since 1.10.3). Measured on the build Mac, 2026-12-26, PowerPoint 16.118:
+# in the show of a deck saved right-to-left the right arrow went back a slide and the left arrow forward (space
+# and Page Down were not reversed); with the deck's layout direction set to left to right before the show the
+# arrows were the usual way round. Keynote played the same file with the arrows the usual way round.
+
+def test_powerpoint_open_shows_a_right_to_left_deck_left_to_right():
+    deck, s = powerpoint({"direction": ["right to left"]})
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    assert 'set layout direction of presentation "a.pptx" to left to right' in s.last("set direction")
+    deck.start(cancelled=lambda: False)
+    names = s.names()
+    assert names.index("find doc") < names.index("set direction") < names.index("start"), names
+
+
+def test_powerpoint_open_leaves_a_left_to_right_deck_alone():
+    deck, s = powerpoint({"direction": ["left to right"]})
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    assert 'layout direction of presentation "a.pptx"' in s.last("direction")
+    assert "set direction" not in s.names(), s.names()
+
+
+def test_powerpoint_that_refuses_the_direction_still_plays():
+    from mac_decks import Position
+    from mac_script import ScriptError, ScriptTimeout
+    for answers in ({"direction": [ScriptError("PowerPoint got an error", -1728)]},
+                    {"direction": [ScriptTimeout("no answer in 5 s")]},
+                    {"direction": ["right to left"], "set direction": [ScriptError("refused", -10006)]}):
+        deck, s = powerpoint(answers)
+        deck.open("/x/a.pptx", cancelled=lambda: False)
+        assert deck.start(cancelled=lambda: False) == Position(1, 20, True), answers
+
+
+def test_powerpoint_start_with_presenter_view_is_option_return():
     # Presenter view starts with PowerPoint's own Option+Return from slide 1 of the editor: a scripted
-    # `run slide show` with presenter view wedges PowerPoint 16.115 (no show until it is restarted), and without
-    # presenter view PowerPoint mirrors every screen (owner's Mac, 2026-11-21).
+    # `run slide show` with presenter view wedges PowerPoint 16.115 (no show until it is restarted; owner's
+    # Mac, 2026-11-21). A show without presenter view is started another way: start_alone, below.
     from mac_decks import Position
     deck, s = powerpoint({"position": ["0,20,false", "1,20,true"]})
     deck.open("/x/a.pptx", cancelled=lambda: False)
@@ -499,6 +895,131 @@ def test_powerpoint_start_always_uses_presenter_view():
     assert "go to slide (view of document window 1) number 1" in start
     assert "key code 36 using option down" in start
     assert "run slide show" not in s.joined()
+
+
+# ── PowerPoint without Presenter View (1.16.0) ───────────────────────────
+# PowerPoint for Mac has two shows without Presenter View: the speaker's, which mirrors every screen (owner's
+# Mac, 2026-11-21), and one in a window, which is the deck's own window. The window is used: put on the Output
+# screen and made full screen there it is the slides alone, and the other screens stay as they are (build Mac,
+# two screens, 2026-12-26, PowerPoint 16.118).
+
+def alone_powerpoint(answers: dict = None):
+    """A PowerPoint deck whose show was started without Presenter View: (deck, script, where it started)."""
+    base = {"editor": ["0\t33\t1512\t863"]}
+    base.update(answers or {})
+    deck, s = powerpoint(base)
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    return deck, s, deck.start_alone(cancelled=lambda: False)
+
+
+def test_powerpoint_without_presenter_view_plays_in_a_window_and_presses_no_key():
+    from mac_decks import Position
+    deck, s, pos = alone_powerpoint({"position": ["0,20,false", "1,20,true"]})
+    assert pos == Position(1, 20, True)
+    run = s.last("start alone")
+    assert 'slide show settings of presentation "a.pptx"' in run
+    assert "set show type of ss to slide show type window" in run
+    assert "set show with presenter of ss to false" in run and "run slide show ss" in run
+    assert "start" not in s.names() and "key code" not in s.joined()      # Option+Return is Presenter View
+
+
+def test_powerpoint_start_without_presenter_view_survives_an_answer_that_comes_too_late():
+    from mac_decks import Position
+    from mac_script import ScriptTimeout
+    late = ScriptTimeout("no answer in 15 s")
+    deck, s, pos = alone_powerpoint({"start alone": [late], "position": ["0,20,false", late, "1,20,true"]})
+    assert pos == Position(1, 20, True)
+
+
+def test_powerpoint_show_in_a_window_is_put_on_the_screen_and_made_full_screen():
+    deck, s, _ = alone_powerpoint({"fill": ["full"]})
+    assert deck.fill((-1920, 0, 1920, 1080)) is True
+    fill = s.last("fill")
+    assert "to {-1920, 0}" in fill and "to {1920, 1080}" in fill, fill
+    assert 'set value of attribute "AXFullScreen"' in fill, fill
+    # The window is found by where PowerPoint says its show window is: its title is in PowerPoint's language.
+    assert "left position of slide show window 1" in fill and "Slide Show" not in fill, fill
+    for answer in ("window", "not found"):
+        s.answers["fill"] = [answer]
+        assert deck.fill((-1920, 0, 1920, 1080)) is False, answer
+
+
+def test_filling_the_screen_gets_time_for_a_late_answer():
+    inner = FakeScript({"find doc": ["1"], "running": ["true"], "position": ["1,20,true"],
+                        "direction": ["left to right"], "editor": ["0\t33\t1512\t863"], "fill": ["full"]})
+    run, seen = _timed(inner)
+    from mac_decks import PowerPointDeck
+    deck = PowerPointDeck(script=run, opener=lambda b, p: None, clock=FakeClock(), sleep=_noop)
+    deck.open("/x/a.pptx", cancelled=lambda: False)
+    deck.start_alone(cancelled=lambda: False)
+    deck.fill((0, 0, 1920, 1080))
+    limits = _limits(seen)
+    assert min(limits["fill"]) >= 15 and min(limits["start"]) >= 15, limits      # "start alone"
+
+
+def test_powerpoint_says_when_its_show_is_over():
+    """Over = no show window any more. The "end of show" screen is still on the Output: not over."""
+    deck, s = powerpoint({"position": ["1,20,true"]})
+    deck.position()
+    assert deck.show_over is False
+    s.answers["position"] = ["21,20,false"]                    # the "end of show" screen
+    deck.position()
+    assert deck.show_over is False
+    s.answers["position"] = ["0,20,false"]                     # no show window
+    deck.position()
+    assert deck.show_over is True
+    s.answers["position"] = ["2,20,true"]
+    deck.position()
+    assert deck.show_over is False
+
+
+def test_powerpoint_editor_goes_back_where_it_was_when_a_show_in_a_window_ends():
+    # The show in a window is the deck's own window. When the show ends (Esc, or next after the "end of show"
+    # screen) PowerPoint's editor is in that window, on the audience's screen: it goes back where it was.
+    from mac_decks import Position
+    deck, s, _ = alone_powerpoint()
+    assert deck.position() == Position(1, 20, True)
+    s.answers["position"] = ["21,20,true"]                     # the "end of show" screen: still a show
+    deck.position()
+    assert "editor back" not in s.names()
+    s.answers["position"] = ["0,20,false"]                     # no show window any more
+    assert deck.position() == Position(20, 20, False)
+    back = s.last("editor back")
+    window = 'document window 1 of presentation "a.pptx"'
+    for part, value in (("left position", 0), ("top", 33), ("width", 1512), ("height", 863)):
+        assert f"set {part} of {window} to {value}" in back, (part, back)
+    deck.position()
+    assert s.names().count("editor back") == 1                 # once
+
+
+def test_powerpoint_with_presenter_view_never_moves_the_editor():
+    deck, s = started_powerpoint()
+    s.answers["position"] = ["0,20,false"]
+    deck.position()
+    assert "editor" not in s.names() and "editor back" not in s.names()
+
+
+def test_powerpoint_without_presenter_view_plays_even_when_the_editor_could_not_be_read():
+    from mac_decks import Position
+    from mac_script import ScriptError
+    deck, s, pos = alone_powerpoint({"editor": [ScriptError("no such window")]})
+    assert pos == Position(1, 20, True)
+    s.answers["position"] = ["0,20,false"]
+    assert deck.position() == Position(20, 20, False)
+    assert "editor back" not in s.names()                      # nowhere known to put it
+    deck, s, _ = alone_powerpoint({"editor back": [ScriptError("no such window")]})
+    s.answers["position"] = ["0,20,false"]
+    assert deck.position() == Position(20, 20, False)          # a move that fails is not the show's problem
+
+
+def test_powerpoint_show_in_a_window_is_closed_without_ending_the_show_first():
+    # Ending the show first leaves PowerPoint's editor on the audience's screen until the deck is closed.
+    deck, s, _ = alone_powerpoint()
+    deck.close()
+    close = s.last("close")
+    assert "saving no" in close
+    assert close.index('close presentation "a.pptx" saving no') < close.index("exit slide show"), close
+    assert "editor back" not in s.names()
 
 
 def test_powerpoint_next_prev():
@@ -601,6 +1122,12 @@ def test_powerpoint_windows_by_role():
     assert deck.windows() == [WIN("slides", -1920, 0, 1920, 1080), WIN("presenter", 0, 0, 1512, 982)]
 
 
+def test_powerpoint_windows_are_read_where_the_decimal_sign_is_a_comma():
+    # AppleScript writes PowerPoint's numbers the way the Mac's region does: "-1920,0" in French or German.
+    deck, _ = started_powerpoint({"ppt windows": ["slides\t-1920,0\t30,0\t1920,0\t1050,0\n"]})
+    assert deck.windows() == [WIN("slides", -1920, 30, 1920, 1050)]
+
+
 def test_powerpoint_windows_same_size_screens():
     deck, _ = started_powerpoint({
         "ppt windows": ["slides\t1920\t0\t1920\t1080\npresenter\t0\t0\t1920\t1080\n"],
@@ -650,7 +1177,7 @@ def test_check_placement_names_both_screens():
     assert check_placement(None, b, [a, b]) is None
 
 
-# ── PowerPoint's Presenter View: a deck's saved view (1.17.0) ─────────────────
+# ── PowerPoint's Presenter View: a deck's saved view (1.16.0) ─────────────────
 
 class FakePresenterView:
     """PowerPoint's Presenter View as System Events shows it (PowerPoint 16.118, build Mac, 2026-12-26): the
@@ -794,6 +1321,101 @@ def test_real_powerpoint_round_trip():
         print("   PowerPoint show windows:", deck.windows())
     finally:
         deck.close()
+
+
+@mac_gui_only
+def test_real_powerpoint_without_presenter_view():
+    """The real PowerPoint, the test deck, no Presenter View: one show window that fills a screen (the second
+    one when there are two), no Presenter View window, slides turn, and the deck closes from the show."""
+    import time
+    import mac_script
+    from mac_decks import POWERPOINT_ID, PowerPointDeck, screen_of
+    from monitors import list_monitors
+    mons = list_monitors()
+    target = next((m for m in mons if not m.is_primary), mons[0])
+    path = os.environ.get("SQ_TEST_PPTX", os.path.expanduser("~/onque-build/probe/probe.pptx"))
+    deck = PowerPointDeck()
+    deck.open(path, cancelled=lambda: False)
+    try:
+        pos = deck.start_alone(cancelled=lambda: False)
+        assert pos.current == 1 and pos.playing, pos
+        assert deck.fill((target.x, target.y, target.width, target.height)) is True
+        wins = deck.windows()
+        print("   PowerPoint's show without Presenter View:", wins, "on", target.label)
+        assert [w.title for w in wins] == ["slides"], wins
+        assert screen_of(wins[0], mons) == target and wins[0].w == target.width, (wins, target)
+        assert deck.read_view() is None, "Presenter View is on the screen"
+        deck.next()
+        assert deck.position().current == 2, deck.position()
+        deck.goto(7)
+        time.sleep(0.6)
+        assert deck.position().current == 7, deck.position()
+    finally:
+        deck.close()
+    time.sleep(0.5)
+    left = mac_script.run(f'tell application id "{POWERPOINT_ID}" to return (count of presentations) as text',
+                          timeout=10)
+    print("   presentations open after the close:", left)
+
+
+@mac_gui_only
+def test_real_powerpoint_editor_goes_back_when_the_show_in_a_window_ends():
+    """The real PowerPoint: the show without Presenter View ends by itself (as with Esc); at the player's next
+    look the editor window is back where it was before the show, not on the screen the show was on."""
+    import time
+    import mac_script
+    from mac_decks import POWERPOINT_ID, PowerPointDeck
+    from monitors import list_monitors
+    mons = list_monitors()
+    target = next((m for m in mons if not m.is_primary), mons[0])
+    path = os.environ.get("SQ_TEST_PPTX", os.path.expanduser("~/onque-build/probe/probe.pptx"))
+    deck = PowerPointDeck()
+    deck.open(path, cancelled=lambda: False)
+    try:
+        home = deck.editor_place()
+        deck.start_alone(cancelled=lambda: False)
+        assert deck.fill((target.x, target.y, target.width, target.height)) is True
+        mac_script.run(f'tell application id "{POWERPOINT_ID}" to exit slide show '
+                       '(slideshow view of slide show window 1)', timeout=10)
+        time.sleep(0.25)                                         # the player looks every quarter second
+        pos = deck.position()
+        assert not pos.playing, pos
+        time.sleep(1.5)
+        now = deck.editor_place()
+        print("   the editor before the show:", home, "and after it ended:", now)
+        assert now[:2] == home[:2], (home, now)
+    finally:
+        deck.close()
+
+
+@mac_gui_only
+def test_real_powerpoint_right_to_left_deck_plays_left_to_right():
+    """The right-to-left test deck in the real PowerPoint: left to right once it is open, the right arrow goes
+    forward in its show, and the file is as it was afterwards."""
+    import hashlib
+    import time
+    import mac_script
+    from mac_decks import PowerPointDeck
+    path = os.path.expanduser("~/onque-build/probe/probe-rtl.pptx")
+    assert os.path.exists(path), "no right-to-left test deck: ./mac_dev.sh setup makes it"
+    before = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    deck = PowerPointDeck()
+    deck.open(path, cancelled=lambda: False)
+    try:
+        said = mac_script.run('tell application id "com.microsoft.Powerpoint" to return '
+                              '(layout direction of presentation "probe-rtl.pptx") as text', timeout=10)
+        assert said == "left to right", said
+        assert deck.start(cancelled=lambda: False).current == 1
+        time.sleep(1.5)
+        deck.next()
+        time.sleep(1.0)
+        assert deck.position().current == 2, deck.position()
+        mac_script.run('tell application "System Events" to key code 124', timeout=10)      # right arrow
+        time.sleep(1.2)
+        assert deck.position().current == 3, deck.position()
+    finally:
+        deck.close()
+    assert hashlib.sha256(open(path, "rb").read()).hexdigest() == before, "the deck's file was changed"
 
 
 @mac_gui_only

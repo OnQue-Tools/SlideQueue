@@ -6,7 +6,9 @@ build_mac.py — SlideQueue.app and its .dmg, on the build Mac (Apple Silicon).
 
 Output:
     dist/SlideQueue.app                        signed with the self-made identity "OnQue Mac Build"
-    dist/SlideQueue-<version>-arm64.dmg        the disk image to ship (app + an Applications link)
+    dist/SlideQueue-<version>-build<n>-arm64.dmg   the disk image (app + an Applications link) of a build that
+                                               is tried; the published build (BUILD = 0 in version.py) is
+                                               dist/SlideQueue-<version>-arm64.dmg
 
 `./mac_dev.sh setup` puts the identity on the Mac from the copy kept on the PC (mac/make_signing_identity.sh).
 Signing every build with the same certificate, on whichever Mac builds, is what keeps the permissions people
@@ -23,9 +25,24 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "legacy", "version.py"), encoding="utf-8") as _f:
-    VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', _f.read()).group(1)
+    _TEXT = _f.read()
+    VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', _TEXT).group(1)
+    BUILD = re.search(r'^BUILD\s*=\s*(\d+)', _TEXT, re.M).group(1)      # which build of it (version.py says why)
+
+
+def dmg_name(version: str, build: str) -> str:
+    """The disk image's name: with the build number for a build that is tried, the version alone for the
+    published build ("0"), as 1.15.0's was."""
+    return f"SlideQueue-{version}-arm64.dmg" if build == "0" else f"SlideQueue-{version}-build{build}-arm64.dmg"
+
+
+def bundle_version(version: str, build: str) -> str:
+    """CFBundleVersion as SlideQueue-mac.spec writes it: the build number, or the version for the published build."""
+    return version if build == "0" else build
+
+
 APP = os.path.join(HERE, "dist", "SlideQueue.app")
-DMG = os.path.join(HERE, "dist", f"SlideQueue-{VERSION}-arm64.dmg")
+DMG = os.path.join(HERE, "dist", dmg_name(VERSION, BUILD))
 IDENTITY = "OnQue Mac Build"
 KEYS = os.path.expanduser("~/onque-build/keys")
 KEYCHAIN = os.path.join(KEYS, "onque-build.keychain-db")
@@ -60,9 +77,11 @@ def verify_bundle():
     if missing:
         raise SystemExit(f"bundle problems: {missing}")
     plist = out(["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleIdentifier", "-c",
-                 "Print :CFBundleShortVersionString", os.path.join(res, "Info.plist")]).split()
-    if plist[:2] != [BUNDLE_ID, VERSION]:
-        raise SystemExit(f"Info.plist says {plist[:2]}, expected {[BUNDLE_ID, VERSION]}")
+                 "Print :CFBundleShortVersionString", "-c", "Print :CFBundleVersion",
+                 os.path.join(res, "Info.plist")]).split()
+    expected = [BUNDLE_ID, VERSION, bundle_version(VERSION, BUILD)]
+    if plist[:3] != expected:
+        raise SystemExit(f"Info.plist says {plist[:3]}, expected {expected}")
 
 
 def sign():
@@ -104,7 +123,7 @@ def main():
     print("\n====================================================")
     print(f"  App     : {APP}")
     print(f"  Disk    : {DMG} ({size:.1f} MB)")
-    print(f"  Version : {VERSION}")
+    print(f"  Version : {VERSION} ({'the published build' if BUILD == '0' else 'build ' + BUILD})")
     print("====================================================")
 
 

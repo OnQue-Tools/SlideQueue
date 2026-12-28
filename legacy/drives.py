@@ -2,19 +2,22 @@
 drives.py — this PC's drives and folders, for OnQue Room Control's file browser (M2).
 
 list_drives() names the local, USB, network and CD drives with their label and free space (a drive
-with no media in it is skipped). browse() lists one folder's sub-folders, decks and other files, never
+with no media in it is skipped). On a Mac (1.16.0) they are the volumes under /Volumes. browse() lists one folder's sub-folders, decks and other files, never
 hidden or system entries, PowerPoint's "~$" lock files or SlideQueue's own ".…uploading" temp files.
 """
 from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import sys
 from typing import Optional
 
 from playlist import DECK_EXTS, file_type, kept_out, name_order   # noqa: F401  (DECK_EXTS: used by others)
 
 _KINDS = {2: "removable", 3: "fixed", 4: "network", 5: "cdrom", 6: "fixed"}   # 6: a RAM disk
 _HIDDEN = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0x2) | getattr(stat, "FILE_ATTRIBUTE_SYSTEM", 0x4)
+_MAC_HIDDEN = 0x8000                                       # UF_HIDDEN
 
 
 class _Kernel:
@@ -47,9 +50,80 @@ class _Kernel:
         return int(free.value), int(total.value)
 
 
-def list_drives(kernel=None) -> list:
-    """[{"root": "E:\\", "label", "kind": fixed|removable|network|cdrom, "free", "total"}]."""
+# ── a Mac (1.16.0): its drives are the volumes under /Volumes ───────────────────────────────────────────────
+_MAC_NETWORK = ("smbfs", "afpfs", "nfs", "webdav", "ftp")
+_MAC_DISC = ("cd9660", "udf", "cddafs")
+_MAC_OWN = ("apfs", "hfs")                        # a disk formatted for a Mac: a second disk, not a stick
+
+
+class _Volumes:
+    """The four things list_drives needs of a Mac (no dependency)."""
+
+    def names(self) -> list:
+        return os.listdir("/Volumes")
+
+    def real(self, path: str) -> str:
+        return os.path.realpath(path)
+
+    def mounts(self) -> dict:
+        """{mount point: "smbfs, nodev, …"}, from `mount`: "//u@host/share on /Volumes/share (smbfs, nodev, …)"."""
+        out = {}
+        try:
+            text = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return out
+        for line in text.splitlines():
+            head, sep, tail = line.rpartition(" (")
+            where = head.partition(" on ")[2]
+            if sep and where:
+                out[where] = tail.rstrip(" )")
+        return out
+
+    def space(self, path: str) -> tuple:
+        st = os.statvfs(path)
+        return int(st.f_bavail * st.f_frsize), int(st.f_blocks * st.f_frsize)
+
+
+def _mac_drives(volumes) -> list:
+    """The startup disk first (its folder is "/"), then the other volumes by name. Left out: a volume that is
+    hidden, one Finder does not show (macOS's own, "nobrowse"), one that cannot be read (not ready, pulled)."""
+    try:
+        names = [n for n in volumes.names() if not kept_out(n)]
+        mounts = volumes.mounts()
+    except OSError:
+        return [{"root": "/", "label": "", "kind": "fixed", "free": 0, "total": 0}]
+    first, rest = [], []
+    for name in sorted(names, key=name_order):
+        try:
+            real = volumes.real("/Volumes/" + name)
+            free, total = volumes.space(real)
+        except OSError:
+            continue
+        if real == "/":
+            first.append({"root": "/", "label": name, "kind": "fixed", "free": free, "total": total})
+            continue
+        how = [w.strip() for w in str(mounts.get(real, "")).lower().split(",")]
+        if "nobrowse" in how:
+            continue
+        fs = how[0]
+        kind = ("network" if fs in _MAC_NETWORK else "cdrom" if fs in _MAC_DISC
+                else "fixed" if fs in _MAC_OWN else "removable")
+        rest.append({"root": real.rstrip("/") + "/", "label": name, "kind": kind, "free": free, "total": total})
+    if not first:
+        try:
+            free, total = volumes.space("/")
+        except OSError:
+            free = total = 0
+        first.append({"root": "/", "label": "", "kind": "fixed", "free": free, "total": total})
+    return first + rest
+
+
+def list_drives(kernel=None, platform: str = sys.platform, volumes=None) -> list:
+    """[{"root": "E:\\", "label", "kind": fixed|removable|network|cdrom, "free", "total"}]. On a Mac the roots
+    are "/" and "/Volumes/<name>/"."""
     if kernel is None:
+        if platform == "darwin" or volumes is not None:
+            return _mac_drives(volumes or _Volumes())
         if os.name != "nt":
             return [{"root": "/", "label": "", "kind": "fixed", "free": 0, "total": 0}]
         kernel = _Kernel()
@@ -75,10 +149,12 @@ def hidden(entry: os.DirEntry) -> bool:
     if kept_out(name):
         return True
     try:
-        attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+        st = entry.stat(follow_symlinks=False)
     except OSError:
         return True
-    return bool(attrs & _HIDDEN)
+    if getattr(st, "st_flags", 0) & _MAC_HIDDEN:              # a Mac: what Finder does not show (~/Library, /private)
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & _HIDDEN)
 
 
 def browse(path: str) -> dict:

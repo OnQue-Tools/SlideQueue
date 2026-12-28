@@ -16,6 +16,11 @@ time. Open it once, then go to **System Settings > Privacy & Security**, scroll 
 **Open Anyway**. What it does on a Mac, what is not there yet and what has been tried is in
 [CHANGES.md](CHANGES.md).
 
+On a Mac, SlideQueue asks for the macOS permissions its features need, ahead of the show, and says what each
+one is for: Accessibility (the clicker and the shortcuts), Automation (PowerPoint and Keynote), Full Disk
+Access (Keynote's screens and Save view), Screen Recording (NDI output) and Local Network. Without one, the
+feature that needs it does not work and the rest does.
+
 All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueue/releases).
 
 ## What it does
@@ -26,7 +31,7 @@ All versions are on the [Releases page](https://github.com/OnQue-Tools/SlideQueu
 - Control several SlideQueue machines from one remote, one at a time or all at once
 - A presenter screen for PDF with notes
 - Save presenter view: a PowerPoint, PDF or Google Slides deck reopens with the presenter layout you saved
-  (on a Mac: PowerPoint and PDF for now), from SlideQueue, its web remote or a Stream Deck button
+  (on a Mac: Keynote too), from SlideQueue, its web remote or a Stream Deck button
 - On a Mac: Keynote files too, in Keynote
 
 ## Stream Deck control (Bitfocus Companion)

@@ -13,7 +13,10 @@ import re
 from PyInstaller.utils.hooks import collect_all
 
 with open("legacy/version.py", encoding="utf-8") as _f:
-    VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', _f.read()).group(1)
+    _text = _f.read()
+    VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', _text).group(1)
+    BUILD = re.search(r'^BUILD\s*=\s*(\d+)', _text, re.M).group(1)     # which build of it (version.py says why)
+    BUNDLE_VERSION = VERSION if BUILD == "0" else BUILD                 # 0, the published build: the version
 
 datas, binaries, hidden = [], [], []
 for _pkg in ("customtkinter", "tkinterdnd2", "fitz", "pymupdf", "selenium", "undetected_chromedriver"):
@@ -32,11 +35,13 @@ hidden += [
     "player_mac", "mac_decks", "mac_script", "mac_slides", "keynote_screens", "file_types",
     "playlist", "sq_core", "watch_folder", "remote_server", "web_remote", "osc_server", "tray", "startup",
     "fleet", "room_control", "version", "machine_id", "single_instance", "ndi_output",
+    # NDI on a Mac and the Permissions page (1.16.0)
+    "ndi_mac", "mac_permissions",
     # added on Windows between 1.6.0 and 1.15.0, all loaded on a Mac as well
     "i18n", "theme", "icons", "display", "holding", "deck_views", "day_folders", "room_files", "drives",
     "fingerprints", "google_signin", "scaling_guard", "web_decks", "clicker",
     # PyObjC
-    "objc", "AppKit", "Foundation", "Quartz",
+    "objc", "AppKit", "Foundation", "Quartz", "ScreenCaptureKit", "CoreMedia",
     # imaging, customtkinter's darkdetect
     "PIL", "PIL.Image", "PIL.ImageTk", "darkdetect",
 ]
@@ -49,7 +54,7 @@ a = Analysis(
     hiddenimports=hidden,
     hookspath=[],
     runtime_hooks=[],
-    # Windows-only (COM, keyboard hook, tray backend, NDI capture) and heavy unused libraries
+    # Windows-only (COM, keyboard hook, tray backend, the Windows NDI capture) and heavy unused libraries
     excludes=["player", "pv_input", "win32com", "pythoncom", "pywintypes", "win32api", "win32con", "win32gui",
               "keyboard", "pystray", "dxcam", "comtypes", "pyaudiowpatch", "cyndilib",
               "cv2", "PyQt6", "PyQt5", "PySide6", "matplotlib", "scipy", "pandas"],
@@ -76,13 +81,13 @@ app = BUNDLE(
         "CFBundleName": "SlideQueue",
         "CFBundleDisplayName": "SlideQueue",
         "CFBundleShortVersionString": VERSION,
-        "CFBundleVersion": VERSION,
+        "CFBundleVersion": BUNDLE_VERSION,
         "LSMinimumSystemVersion": "26.0",
         "LSApplicationCategoryType": "public.app-category.productivity",
         "NSHighResolutionCapable": True,
         "NSAppSleepDisabled": True,           # App Nap would slow the remote, the poll and the clicker
         "NSAppleEventsUsageDescription": "SlideQueue controls PowerPoint and Keynote to play your decks.",
         "NSLocalNetworkUsageDescription": "SlideQueue finds and talks to the other SlideQueues and OnQue Room "
-                                          "Control on your network.",
+                                          "Control on your network, and NDI receivers find its NDI output there.",
     },
 )

@@ -115,21 +115,31 @@ def test_the_address_in_a_link_file():
 
 
 def test_the_player_shows_html_and_link_files_in_the_browser():
-    import player
+    if sys.platform == "darwin":
+        import player_mac as player                          # a Mac's player takes the same files
+    else:
+        import player
     d = tempfile.mkdtemp(prefix="sq_play_")
     opened, emitted = [], []
     keep = (player._open_url, player._emit, player._current_type)
-    player._open_url = lambda url, view=None: opened.append(url)
+    player._open_url = lambda url, *a, **k: opened.append(url)
     player._emit = lambda event, **k: emitted.append((event, k))
+
+    def shown(n):                                              # a Mac opens a web deck on a thread of its own
+        end = time.time() + 5
+        while len(opened) < n and time.time() < end:
+            time.sleep(0.02)
     try:
         write(d, HTML, b"<!doctype html>")
         write(d, LINK, link_file(SLIDES))
         write(d, "bad.url", b"nothing here")
         player.open_item(PlaylistItem(os.path.join(d, HTML)))
+        shown(1)
         assert len(opened) == 1 and opened[0].startswith("file:///") and opened[0].endswith(".html"), opened
         assert "%D7%9E" in opened[0], opened                       # the Hebrew name, as a web address
         assert player.current_type() == "url"                  # turned and closed like any web deck
         player.open_item(PlaylistItem(os.path.join(d, LINK)))
+        shown(2)
         assert opened[1] == SLIDES and player.current_type() == "url", opened
         player.open_item(PlaylistItem(os.path.join(d, "bad.url")))
         assert len(opened) == 2, opened

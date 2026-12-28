@@ -236,6 +236,13 @@ return true;"""
 _SPLIT_STEPS = 4            # the divider goes to a saved place in this many steps, each one checked
 _MAX_PRESSES = 40
 _SETTLE_S = 1.5             # how long a notes window may take to hold still (it has just been maximised)
+# Google's notes window puts its divider back in the middle once, a moment after its content shows: 0.12 to
+# 0.15 s measured (Chrome 159, 2026-12-27, 4 of 4 openings; a divider set later stays, also across a resize).
+# A view set at once was undone, or stopped half way when the move fell between two steps. So a view counts as
+# set once it has stayed for _HOLD_S, and it is set again when the window moved it.
+_HOLD_S = 0.6
+_STEP_AGAIN_S = 0.2         # a step that did not land is tried once more after this, before it counts as refused
+_MAX_AGAIN = 3              # how often a view the window moved is set again
 
 
 def _in_notes(driver, fn, wait: float = 0.0):
@@ -279,18 +286,14 @@ def apply_notes_view(driver, view: dict, wait: float = 3.0) -> bool:
     """Set Google's notes window to a saved view ({"zoom"?, "split"?}). True when every part asked for was
     reached; False when there is no notes window, or the window would not take the saved divider (it is then
     left on the last place on the way that it did take)."""
-    def setting(state: dict) -> bool:
-        ok = True
-        # The window has just been maximised: wait until two looks agree on its width and its divider, or
-        # the divider would be aimed by the size the window is passing through.
-        until = time.monotonic() + _SETTLE_S
-        while True:
-            time.sleep(0.05)
-            again = driver.execute_script(_NOTES_STATE) or state
-            still = (again["width"], again["x"]) == (state["width"], state["x"])
-            state = again
-            if still or time.monotonic() >= until:
-                break
+    def look(state: dict) -> dict:
+        return driver.execute_script(_NOTES_STATE) or state
+
+    def put(state: dict):
+        """Set the text size and the divider from *state*. Gives (every part reached, where the divider was
+        put, the window width that was for): the place it was put, not the place a look finds it at, because
+        the window may have moved it between the drag and the look."""
+        ok, at = True, None
         zoom = view.get("zoom")
         if zoom is not None:
             for _ in range(2):                           # once more if a press was lost
@@ -299,30 +302,65 @@ def apply_notes_view(driver, view: dict, wait: float = 3.0) -> bool:
                     break
                 for _ in range(min(abs(off), _MAX_PRESSES)):
                     driver.execute_script(_NOTES_PRESS, "plus" if off > 0 else "minus")
-                state = driver.execute_script(_NOTES_STATE) or state
+                state = look(state)
             ok = _presses(state) == int(zoom)
         share = view.get("split")
         if share is not None:
             width, start = float(state["width"]), float(state["x"])
             target = float(share) * width if state["notesLeft"] else (1.0 - float(share)) * width
             near = max(2.0, width * 0.004)
-            good = start
+            good = at = start
             if abs(target - start) > near:
                 for k in range(1, _SPLIT_STEPS + 1):
                     aim = start + (target - start) * k / _SPLIT_STEPS
                     driver.execute_script(_NOTES_DRAG, aim)
-                    now = driver.execute_script(_NOTES_STATE) or state
+                    now = look(state)
+                    if abs(float(now["x"]) - aim) > near:
+                        # Not where it was put: the window's own move, or a place it does not take. Once
+                        # more after a moment tells them apart.
+                        time.sleep(_STEP_AGAIN_S)
+                        driver.execute_script(_NOTES_DRAG, aim)
+                        now = look(state)
                     if abs(float(now["x"]) - aim) > near:        # outside what the window takes
                         driver.execute_script(_NOTES_DRAG, good)
                         ok = False
                         break
-                    good = aim
+                    good = at = aim
                 else:
                     # The divider lands a fraction of a pixel past where it is put (0.8 px measured): put it
                     # once more, that much short, so a view saved again without a change does not creep.
                     past = float(now["x"]) - target
                     if 0.2 < abs(past) <= near:
                         driver.execute_script(_NOTES_DRAG, target - past)
+        return ok, at, float(state["width"])
+
+    def setting(state: dict) -> bool:
+        # The window has just been maximised: wait until two looks agree on its width and its divider, or
+        # the divider would be aimed by the size the window is passing through.
+        until = time.monotonic() + _SETTLE_S
+        while True:
+            time.sleep(0.05)
+            again = look(state)
+            still = (again["width"], again["x"]) == (state["width"], state["x"])
+            state = again
+            if still or time.monotonic() >= until:
+                break
+        ok, at, width = put(state)
+        # It counts once it has stayed (see _HOLD_S): the window may still move it, then it is set again.
+        zoom = view.get("zoom")
+        again, until = 0, time.monotonic() + _HOLD_S
+        while time.monotonic() < until:
+            time.sleep(0.05)
+            state = look(state)
+            stayed = at is None or (float(state["width"]) == width
+                                    and abs(float(state["x"]) - at) <= max(2.0, width * 0.004))
+            if stayed and (zoom is None or not ok or _presses(state) == int(zoom)):
+                continue
+            if again >= _MAX_AGAIN:
+                return False
+            again += 1
+            ok, at, width = put(state)
+            until = time.monotonic() + _HOLD_S
         return ok
 
     return bool(_in_notes(driver, setting, wait))
@@ -389,6 +427,87 @@ def _present_from(driver, frame, n: int) -> None:
         present(driver, wait=3)
     finally:
         driver.execute_script(_DARKEN, frame, False)
+
+
+# ── Google's arrow keys: right is next in every language (1.16.0) ──────────────────────────────────────────
+# Measured on Google's page on 2026-12-27 (Chrome 159, the page in Hebrew): Right goes back a slide and Left
+# forward, in the slideshow page, in the show inside the editor and in the notes window. An arrow pressed with
+# the show in front (a keyboard, a clicker that sends arrows) goes straight to that page, so the presenter's
+# "forward" went back, while SlideQueue's own Next (Page Down) went forward. Page Down / Up are the same in
+# every language, and Google marks a key it acted on as handled, also one made by a script. Changing the
+# page's direction after it has loaded changes nothing, and Google chooses the language itself (hl= is
+# ignored). So the page turns an arrow into the Page key itself, and lets the arrow through only when the
+# page did not take the Page key: a key is never lost. A text box keeps its arrows; so does a left-to-right
+# page, where Google's arrows are already right; so does Google's editor (the script acts in a slideshow page
+# and in the show's frame only, by the page's own address).
+# Google's notes window is an empty page when it opens, and the show writes its own page into it a second
+# later: the window stays the same, but its key listeners are wiped (measured: the arrows were reversed there
+# again). So the page puts its listener back four times a second (the same listener is never there twice),
+# and the script is also set for every page each window loads from now on (DevTools; it reaches the frames).
+_SHOW_FRAME = "return document.querySelector('iframe.punch-present-iframe');"
+_ARROWS_FN = r"""(function () {
+  if (window.__sqArrows) return 'had';
+  const show = () => {
+    try {
+      return /^\/presentation\/(u\/\d+\/)?d\/[^\/]+\/present$/.test(location.pathname)
+        || !!(window.frameElement && window.frameElement.classList.contains('punch-present-iframe'));
+    } catch (_) { return false; }
+  };
+  const key = window.__sqArrows = e => {
+    if (!e.isTrusted || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const to = e.key === 'ArrowRight' ? ['PageDown', 34] : e.key === 'ArrowLeft' ? ['PageUp', 33] : null;
+    if (!to || !show() || !document.body || getComputedStyle(document.body).direction !== 'rtl') return;
+    const t = e.target;
+    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || '')) return;
+    const ev = new KeyboardEvent('keydown', {key: to[0], code: to[0], bubbles: true, cancelable: true});
+    Object.defineProperty(ev, 'keyCode', {get: () => to[1]});
+    Object.defineProperty(ev, 'which', {get: () => to[1]});
+    (t || document.body).dispatchEvent(ev);
+    if (ev.defaultPrevented) { e.stopImmediatePropagation(); e.preventDefault(); }
+  };
+  const listen = () => addEventListener('keydown', key, true);
+  listen();
+  setInterval(listen, 250);
+  return 'on';
+})()"""
+_ARROWS = "return " + _ARROWS_FN + ";"       # in a page that is there
+_ARROWS_LATER = _ARROWS_FN + ";"             # for every page a window loads from now on
+
+
+def right_is_next(driver) -> int:
+    """Make Right the next key and Left the previous one in the Google show this browser has open: in each
+    of its windows (the deck's, Google's notes window), the page that is there, the show's frame, and every
+    page the window loads from now on. Nothing for a deck that is not Google's. Returns the number of
+    windows. The browser stands on the window it stood on."""
+    here = driver.current_window_handle
+    if not is_google(driver.current_url):
+        return 0
+    known = getattr(driver, "_sq_right_is_next", None)
+    if known is None:
+        known = set()
+        try:
+            driver._sq_right_is_next = known
+        except Exception:
+            pass
+    done = 0
+    try:
+        for handle in driver.window_handles:
+            driver.switch_to.window(handle)
+            if handle not in known:
+                driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": _ARROWS_LATER})
+                known.add(handle)
+            driver.execute_script(_ARROWS)
+            frame = driver.execute_script(_SHOW_FRAME)
+            if frame is not None:
+                driver.switch_to.frame(frame)
+                try:
+                    driver.execute_script(_ARROWS)
+                finally:
+                    driver.switch_to.default_content()
+            done += 1
+    finally:
+        driver.switch_to.window(here)
+    return done
 
 
 def turn(driver, action: str, n: int = 0) -> None:

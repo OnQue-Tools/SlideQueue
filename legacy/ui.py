@@ -59,7 +59,7 @@ import i18n
 from i18n import LANGUAGES, language, status_text, t
 from theme import (COLORS, FONT, F_BODY, F_CAP, F_CTRL, F_HEAD, H_BAR, H_INPUT, H_SMALL, R_CARD, R_CTRL, TONES,
                    dark_title_bar)
-from version import COPYRIGHT_YEAR, PUBLISHER, WEBSITE, __version__
+from version import BUILD, COPYRIGHT_YEAR, ISSUES_URL, PUBLISHER, SUPPORT_EMAIL, SUPPORT_URL, WEBSITE, __version__
 
 # Settings › Language: said in both languages, since the window still shows the old one until the restart.
 RESTART_EN = "Restart SlideQueue to use the new language."
@@ -71,6 +71,7 @@ RESTART_HE = i18n.embed(i18n.HE[RESTART_EN])
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("dark-blue")
 WIDGET_SCALING = 1.3
+QUIET_LOOK_MS = 400                     # how often a scrollbar that shows its thumb checks it still should
 ADD_FILE_PATTERNS = " ".join("*" + ext for ext in DECK_TYPES) + (" *.key" if MAC else "")   # "Add files": decks only
 ctk.set_widget_scaling(WIDGET_SCALING)  # 30 % larger text and buttons
 scaling_guard.install()                 # a window that changes screen stays solid (see scaling_guard.py)
@@ -198,6 +199,14 @@ class _OptionMenu(ctk.CTkOptionMenu):
 # Helpers
 # ---------------------------------------------------------------------------
 
+def version_line(version: str, build: int) -> str:
+    """About's first line. A build that is tried says which build it is; the published build (0) says the
+    version alone."""
+    if not build:
+        return t("Version {version}", version=version)
+    return t("Version {version}, build {build}", version=version, build=build)
+
+
 def _open_file(path: str, platform: str = sys.platform, popen=None, startfile=None) -> None:
     """Open a file in the system's own program for it (the licence in a text editor)."""
     if platform == "darwin":
@@ -303,6 +312,12 @@ class PlaylistUI:
         # stubs) keeps tkdnd alive AND stops CustomTkinter's DPI-scaling tracker from crashing
         # mid-rescale, which otherwise leaves the window stuck semi-transparent (-alpha 0.15).
         self._root = _DNDRoot()
+        if sys.platform == "win32":
+            # 1.16.0: Windows is told about per-screen scaling before this window exists (main.py). Started
+            # that way, Tk sizes a point by the main screen's scaling (2.0 px at 150 %). Until now Tk always
+            # started at 96 dpi; keep that, so the PDF presenter screen's notes (a saved notes text size is in
+            # points) and every other plain Tk text stay the size they were.
+            self._root.tk.call("tk", "scaling", 96.0 / 72.0)
         self._root.title("SlideQueue")
         self._root.geometry("1145x1015")
         self._root.minsize(910, 780)
@@ -322,6 +337,7 @@ class PlaylistUI:
         self._machine_rows: dict = {}                     # mid → {widgets}
         self._ticked: set = set(controller.get_ticked())
         self._together_var = tk.BooleanVar(value=controller.get_together())
+        self._alone_var = tk.BooleanVar(value=bool(controller.get_alone()))   # this machine works alone (1.16.0)
 
         self._build_ui()
         self._restore_window()
@@ -730,17 +746,47 @@ class PlaylistUI:
         """The scrollbar of *scrollable* shows its thumb only when there is something to scroll (1.14.0: with
         everything in view it stood there as a full-height grey bar). Returns the canvas's new scroll command."""
         bar = scrollable._scrollbar
+        canvas = scrollable._parent_canvas
+        root = scrollable._root()                 # the timer is the main window's, as every other one here
         plain_set = bar.set
-        state = {"shown": None}
+        state = {"shown": None, "look": None}
 
-        def set_(lo, hi):
-            plain_set(lo, hi)
-            shown = not (float(lo) <= 0.0 and float(hi) >= 1.0)
+        def show(shown: bool) -> None:
             if shown != state["shown"]:
                 state["shown"] = shown
                 bar.configure(button_color=COLORS["border"] if shown else background,
                               button_hover_color=COLORS["blue"] if shown else background)
-        scrollable._parent_canvas.configure(yscrollcommand=set_)
+
+        def look_again() -> None:
+            """1.16.0: while the thumb is shown, ask the list itself now and then. During a layout it can
+            report a passing state (64 % in view) and never report that all of it is in view after all; the
+            thumb then stood there, a grey bar the height of an empty queue (test_quiet_scrollbar.py)."""
+            state["look"] = None
+            try:
+                lo, hi = canvas.yview()
+                if lo <= 0.0 and hi >= 1.0:
+                    plain_set(lo, hi)
+                    show(False)
+                elif state["shown"]:
+                    state["look"] = root.after(QUIET_LOOK_MS, look_again)
+            except tk.TclError:                   # the list was closed meanwhile
+                pass
+
+        def gone(event) -> None:
+            if event.widget is scrollable and state["look"] is not None:
+                try:
+                    root.after_cancel(state["look"])
+                except tk.TclError:
+                    pass
+                state["look"] = None
+
+        def set_(lo, hi):
+            plain_set(lo, hi)
+            show(not (float(lo) <= 0.0 and float(hi) >= 1.0))
+            if state["shown"] and state["look"] is None:
+                state["look"] = root.after(QUIET_LOOK_MS, look_again)
+        canvas.configure(yscrollcommand=set_)
+        scrollable.bind("<Destroy>", gone, add="+")
         return set_
 
     def _update_more_cue(self) -> None:
@@ -860,14 +906,40 @@ class PlaylistUI:
 
     def _send_ticked(self, path: str) -> None:
         """With "also to ticked machines" on, a footer button goes to them too (at once)."""
-        if not self._together_var.get():
+        if not self._together_var.get() or self._alone_var.get():
             return
         targets = self._ticked_online()
         if targets:
             self._controller.machines_send(targets, path, {}, self._machines_result)
 
     def _send_machine(self, mid: str, path: str) -> None:
+        if self._alone_var.get():
+            self.set_status(self._ALONE_STATUS, soft=True)   # English here: the status line translates it
+            return
         self._controller.machines_send([mid], path, {}, self._machines_result)
+
+    _ALONE_STATUS = "This machine works alone: nothing is sent to other machines"
+
+    def _toggle_alone(self) -> None:
+        """The Work alone box: the app switches (and tells the web remote); the window then follows it."""
+        self._controller.set_alone(self._alone_var.get())
+        self.refresh_alone()
+
+    def refresh_alone(self) -> None:
+        """Main thread: show whether this machine works alone (switched here, on the web remote or by
+        Companion). Working alone it takes no command from another SlideQueue and sends none."""
+        on = bool(self._controller.get_alone())
+        self._alone_var.set(on)
+        box = getattr(self, "_together_box", None)
+        if box is not None:
+            box.configure(state="disabled" if on else "normal")
+        badge = getattr(self, "_alone_badge", None)
+        if badge is not None:
+            if on and not badge.winfo_manager():
+                badge.pack(side="right", padx=(0, 4))
+            elif not on:
+                badge.pack_forget()
+        self._show_machines_card()
 
     def _machines_result(self, results: dict) -> None:
         names = {m["mid"]: m["name"] for m in self._machines}
@@ -902,15 +974,23 @@ class PlaylistUI:
             self._rebuild_machine_rows()
         for m in self._machines:
             self._update_machine_row(m)
-        if self._machines:
-            if not self._machines_card.winfo_ismapped():
-                self._machines_card.pack(fill="x", pady=(10, 0))   # after Display setup and Add
-        else:
-            self._machines_card.pack_forget()
+        self._show_machines_card()
         self._machines_label.configure(text=t("MACHINES  •  {n}", n=len(self._machines)))
         self._update_together_label()
         self._refresh_fold_summaries()
         self._root.after_idle(self._update_more_cue)
+
+    def _show_machines_card(self) -> None:
+        """The card shows while another SlideQueue is listed, and while this machine works alone: a machine
+        that added this one by address can send to it without being listed, and the box turns it off again."""
+        card = getattr(self, "_machines_card", None)
+        if card is None:
+            return
+        if self._machines or self._alone_var.get():
+            if not card.winfo_manager():
+                card.pack(fill="x", pady=(10, 0))                  # after Display setup and Add
+        else:
+            card.pack_forget()
 
     def _build_machines_section(self, parent) -> None:
         """Card listing the other SlideQueues; hidden until one is found or added; folds to its title row."""
@@ -925,6 +1005,15 @@ class PlaylistUI:
             fg_color=COLORS["accent"], hover_color=COLORS["accent_hover"],
             border_color=COLORS["border"], checkmark_color=COLORS["text"], corner_radius=R_CTRL)
         self._together_box.pack(side="right")
+        # Work alone (1.16.0): on its own line, so it fits the narrow panels column and is never mistaken for
+        # the box above. On: no other SlideQueue drives this machine, and this one drives no other.
+        self._alone_box = _CheckBox(
+            body, text=t("Work alone"), variable=self._alone_var,
+            command=self._toggle_alone, font=(FONT, F_BODY), text_color=COLORS["text"],
+            fg_color=COLORS["accent"], hover_color=COLORS["accent_hover"],
+            border_color=COLORS["border"], checkmark_color=COLORS["text"], corner_radius=R_CTRL)
+        self._alone_box.pack(anchor="w", padx=12, pady=(0, 6))
+        _Tip(self._alone_box, t("Other machines can't control this one, and it doesn't control them"))
         self._machines_rows_frame = ctk.CTkFrame(body, fg_color="transparent")
         self._machines_rows_frame.pack(fill="x", padx=8, pady=(0, 8))
 
@@ -986,6 +1075,8 @@ class PlaylistUI:
             color = COLORS["success"] if m["live_state"] == "LIVE" else "#f59e0b"
         else:
             text, color = t("idle"), COLORS["text_muted"]
+        if m["status"] == "online" and m.get("alone"):       # it will refuse what this machine sends it
+            text = f"{text} · {t('works alone')}"
         r["stat"].configure(text=text, text_color=color)
         sl = m.get("slide") or {}
         r["slide"].configure(text=f"{sl.get('current', 0)} / {sl.get('count', 0)}"
@@ -1032,6 +1123,13 @@ class PlaylistUI:
             fg_color=COLORS["room_control"], text_color=COLORS["bg"], padx=8,
         )
         self.refresh_room_control_badge()
+        # Shown while this machine works alone (the Machines card has the box; the web remote and Companion
+        # can switch it too).
+        self._alone_badge = ctk.CTkLabel(
+            hdr, text=t("WORKS ALONE"), font=(FONT, F_CAP, "bold"), height=H_SMALL, corner_radius=R_CTRL,
+            fg_color="#f59e0b", text_color=COLORS["bg"], padx=8,
+        )
+        self.refresh_alone()
 
     # ------------------------------------------------------------------
     # Day folders (1.10.0): the day on screen
@@ -1242,11 +1340,6 @@ class PlaylistUI:
             checkmark_color=COLORS["text"],
             corner_radius=R_CTRL,
         ).pack(side="left")
-        if MAC:                                       # off, PowerPoint for Mac mirrors every screen
-            # On its own line (1.16.0): beside the checkbox it left "Refresh screens" 41 px of the 195 it needs.
-            ctk.CTkLabel(row, text=t("PowerPoint always uses presenter view on a Mac"), font=(FONT, F_CAP),
-                         text_color=COLORS["text_muted"], anchor="w", justify="left",
-                         wraplength=340).grid(row=3, column=0, sticky="w", pady=(4, 0))
 
         # Re-scan connected displays (for when a monitor/projector is plugged in after launch).
         _Button(
@@ -1498,18 +1591,21 @@ class PlaylistUI:
         # ═══════════════ CLICKER ═══════════════
         # The clicker's keys move the slide even when another program is in front (clicker.py); main.py reads
         # the setting at every key, so it takes effect at once.
-        # Windows only: on a Mac the keys are not hooked (hotkey.py), so the setting is not shown there.
-        if not MAC:
-            _section_label(scroll, t("CLICKER")).pack(anchor="w", padx=16, pady=(10, 6))
-            clicker_on = tk.BooleanVar(value=bool((self._ui_config().get("clicker") or {}).get("enabled", True)))
-            _CheckBox(scroll, text=t("Clicker works when another program is in front"), variable=clicker_on,
-                      command=lambda: self._on_config_changed({"clicker": {"enabled": bool(clicker_on.get())}}),
-                      font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
-                      hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
-                      checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
-            _note(t("While a deck is on screen, Page Up / Page Down and the left / right arrows move the slide even "
-                    "when another program, such as CallTime, is in front. The arrows are ignored for 10 seconds "
-                    "after typing."))
+        # On a Mac too since 1.16.0: there the keys are heard once SlideQueue has Accessibility (hotkey.py).
+        _section_label(scroll, t("CLICKER")).pack(anchor="w", padx=16, pady=(10, 6))
+        clicker_on = tk.BooleanVar(value=bool((self._ui_config().get("clicker") or {}).get("enabled", True)))
+        _CheckBox(scroll, text=t("Clicker works when another program is in front"), variable=clicker_on,
+                  command=lambda: self._on_config_changed({"clicker": {"enabled": bool(clicker_on.get())}}),
+                  font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
+                  hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
+                  checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
+        _note(t("While a deck is on screen, Page Up / Page Down and the left / right arrows move the slide even "
+                "when another program, such as CallTime, is in front. The arrows are ignored for 10 seconds "
+                "after typing."))
+        if MAC and not getattr(self._controller, "clicker_ready", lambda: True)():
+            _note(t("Not working yet: macOS has not allowed SlideQueue to hear keys in other programs. "
+                    "Allow it in System Settings › Privacy & Security › Accessibility. "
+                    "No restart is needed."))
 
         # ═══════════════ PDF ═══════════════
         # 1.15.0: a cut or a fade between a PDF's pages; main.py hands the length to the player at once.
@@ -1833,6 +1929,15 @@ class PlaylistUI:
                         hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
                         checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(4, 4))
         _labeled(t("Token for the others"), m_token)
+        # Work alone (1.16.0): the same switch as in the Machines card, here for when no machine is listed.
+        # It acts at once, not with Save.
+        _CheckBox(scroll, text=t("Work alone"), variable=self._alone_var, command=self._toggle_alone,
+                  font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
+                  hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
+                  checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(4, 0))
+        _note(t("Other machines can't control this one, and it doesn't control them. For a main and a backup "
+                "that must each be able to carry the show. Its own window, clicker, web remote and Companion "
+                "go on working."))
         arow = ctk.CTkFrame(scroll, fg_color="transparent"); arow.pack(fill="x", padx=16, pady=4)
         ctk.CTkLabel(arow, text=t("Add by address"), width=140, anchor="nw", font=(FONT, F_BODY),
                      text_color=COLORS["text_dim"]).pack(side="left", anchor="n")
@@ -1921,66 +2026,123 @@ class PlaylistUI:
                 "A command is refused in the same cases as in this window, for example while a deck is loading."))
 
         # ═══════════════ NDI OUTPUT ═══════════════
-        # Windows only: the capture is DXGI and WASAPI. On a Mac the page is not made.
-        if not MAC:
-            scroll = _page("ndi", t("NDI output"))
-            ndi_ok, ndi_err = self._controller.ndi_available()
-            nc = self._controller.get_ndi_config()
-            ndi_enabled = tk.BooleanVar(value=bool(nc.get("enabled")))
-            ndi_presenter = tk.BooleanVar(value=bool(nc.get("presenter")))
+        # On Windows the capture is DXGI and WASAPI; on a Mac (1.16.0) ScreenCaptureKit, which needs the
+        # Screen Recording permission (ndi_mac.py). The page says what this system needs.
+        scroll = _page("ndi", t("NDI output"))
+        ndi_ok, ndi_err = self._controller.ndi_available()
+        nc = self._controller.get_ndi_config()
+        ndi_enabled = tk.BooleanVar(value=bool(nc.get("enabled")))
+        ndi_presenter = tk.BooleanVar(value=bool(nc.get("presenter")))
 
-            for _text, _var in ((t("Enable NDI output"), ndi_enabled),
-                                (t("Also send the presenter screen (“SlideQueue Presenter View”)"), ndi_presenter)):
-                _CheckBox(scroll, text=_text, variable=_var,
-                          font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
-                          hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
-                          checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
+        for _text, _var in ((t("Enable NDI output"), ndi_enabled),
+                            (t("Also send the presenter screen (“SlideQueue Presenter View”)"), ndi_presenter)):
+            _CheckBox(scroll, text=_text, variable=_var,
+                      font=(FONT, F_BODY), text_color=COLORS["text"], fg_color=COLORS["accent"],
+                      hover_color=COLORS["accent_hover"], border_color=COLORS["border"],
+                      checkmark_color=COLORS["text"], corner_radius=R_CTRL).pack(anchor="w", padx=16, pady=(2, 4))
 
-            # 1.10.2: no screen to pick here. NDI sends the output screen of Display Setup, and follows it.
-            ndi_sends_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w", text_color=COLORS["text_dim"])
-            ndi_sends_lbl.pack(anchor="w", padx=16, pady=(2, 0))
+        # 1.10.2: no screen to pick here. NDI sends the output screen of Display Setup, and follows it.
+        ndi_sends_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w", text_color=COLORS["text_dim"])
+        ndi_sends_lbl.pack(anchor="w", padx=16, pady=(2, 0))
 
-            def _ndi_sends():
-                try:
-                    sends = self._controller.ndi_sends() or {}
-                except Exception:                             # noqa: BLE001
-                    sends = {}
-                ndi_sends_lbl.configure(text=t("NDI sends the output screen: {screen}",
-                                               screen=sends.get("audience") or "–"))
+        def _ndi_sends():
+            try:
+                sends = self._controller.ndi_sends() or {}
+            except Exception:                             # noqa: BLE001
+                sends = {}
+            ndi_sends_lbl.configure(text=t("NDI sends the output screen: {screen}",
+                                           screen=sends.get("audience") or "–"))
+        _ndi_sends()
+
+        ndi_status_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w",
+                                      text_color=COLORS["text_dim"])
+        ndi_status_lbl.pack(anchor="w", padx=16, pady=(4, 0))
+
+        def _apply_ndi():
+            res = self._controller.apply_ndi_config(ndi_enabled.get(), ndi_presenter.get()) or {}
             _ndi_sends()
-
-            ndi_status_lbl = ctk.CTkLabel(scroll, text="", font=(FONT, F_BODY), anchor="w",
-                                          text_color=COLORS["text_dim"])
-            ndi_status_lbl.pack(anchor="w", padx=16, pady=(4, 0))
-
-            def _apply_ndi():
-                res = self._controller.apply_ndi_config(ndi_enabled.get(), ndi_presenter.get()) or {}
-                _ndi_sends()
-                if res.get("ok"):
-                    ndi_status_lbl.configure(
-                        text=(t("Streaming — appears in NDI as “SlideQueue Audience / Presenter View”")
-                              if ndi_enabled.get() else t("Stopped")),
-                        text_color=(COLORS["success"] if ndi_enabled.get() else COLORS["text_muted"]))
-                else:
-                    ndi_status_lbl.configure(text=status_text(res.get("error", "failed")), text_color=COLORS["accent"])
-                return bool(res.get("ok"))
-            _form("ndi", lambda: (bool(ndi_enabled.get()), bool(ndi_presenter.get())), _apply_ndi)
-            import ndi_output
-            if not ndi_ok and ndi_err == ndi_output.NO_RUNTIME:      # 1.14.2: the runtime is not part of SlideQueue
-                ndi_status_lbl.configure(text=t(ndi_output.NO_RUNTIME_LINE, url=ndi_output.RUNTIME_URL),
-                                         text_color=COLORS["accent"], justify=_justify(), wraplength=520)
-                _Button(scroll, text=t("Get the NDI runtime"), width=200, fg_color=COLORS["bg_input"],
+            if res.get("ok"):
+                ndi_status_lbl.configure(
+                    text=(t("Streaming — appears in NDI as “SlideQueue Audience / Presenter View”")
+                          if ndi_enabled.get() else t("Stopped")),
+                    text_color=(COLORS["success"] if ndi_enabled.get() else COLORS["text_muted"]))
+            else:
+                ndi_status_lbl.configure(text=status_text(res.get("error", "failed")), text_color=COLORS["accent"],
+                                         justify=_justify(), wraplength=520)
+            return bool(res.get("ok"))
+        _form("ndi", lambda: (bool(ndi_enabled.get()), bool(ndi_presenter.get())), _apply_ndi)
+        import ndi_output
+        ndi_texts = ndi_output.runtime_texts()                   # a PC's or a Mac's
+        if not ndi_ok and ndi_err == ndi_output.NO_RUNTIME:      # 1.14.2: the runtime is not part of SlideQueue
+            ndi_status_lbl.configure(text=t(ndi_texts["missing"], url=ndi_texts["url"]),
+                                     text_color=COLORS["accent"], justify=_justify(), wraplength=520)
+            _Button(scroll, text=t("Get the NDI runtime"), width=200, fg_color=COLORS["bg_input"],
+                    hover_color=COLORS["border"], text_color=COLORS["text"], font=(FONT, F_BODY),
+                    corner_radius=R_CTRL,
+                    command=lambda: webbrowser.open(ndi_texts["url"])).pack(anchor="w", padx=16, pady=(6, 2))
+        elif not ndi_ok:
+            ndi_status_lbl.configure(text=t("NDI unavailable: {error}", error=ndi_err), text_color=COLORS["accent"])
+        _note(t(ndi_texts["note"]))
+        if MAC:
+            # A Mac lets a program read the screen only with Screen Recording. Said here before NDI is
+            # switched on; macOS itself is asked only when it is (ndi_output.NDIOutput.start).
+            import mac_permissions
+            import ndi_mac
+            recording = ndi_mac.screen_recording_allowed()
+            ctk.CTkLabel(scroll, text=(t("Screen Recording: allowed") if recording else
+                                       t("Screen Recording: not allowed yet. macOS asks when NDI is switched on.")),
+                         font=(FONT, F_BODY), anchor="w", justify=_justify(), wraplength=520,
+                         text_color=COLORS["success"] if recording else COLORS["amber"]).pack(
+                anchor="w", padx=16, pady=(6, 2))
+            if not recording:
+                _Button(scroll, text=t("Screen Recording settings"), width=220, fg_color=COLORS["bg_input"],
                         hover_color=COLORS["border"], text_color=COLORS["text"], font=(FONT, F_BODY),
                         corner_radius=R_CTRL,
-                        command=lambda: webbrowser.open(ndi_output.RUNTIME_URL)).pack(anchor="w", padx=16, pady=(6, 2))
-            elif not ndi_ok:
-                ndi_status_lbl.configure(text=t("NDI unavailable: {error}", error=ndi_err), text_color=COLORS["accent"])
-            _note(t(ndi_output.RUNTIME_NOTE))
+                        command=lambda: mac_permissions.open_settings("screen_recording")).pack(
+                    anchor="w", padx=16, pady=(2, 4))
+                _note(t(ndi_mac.NEEDS_SCREEN_RECORDING))
+            _note(t(ndi_mac.MONTHLY_NOTE))
+            _note(t("Sends the screen the presentations play on as the NDI source “SlideQueue Audience”, with the "
+                    "system audio. It follows Display Setup: change the output screen there and NDI goes with it. "
+                    "NDI adds this Mac’s name automatically. Sending never interrupts playback; if the screen drops "
+                    "out, the NDI mark in the main window turns red and SlideQueue tries again. Receive it in NDI "
+                    "Video Monitor or OBS on the same network."))
+        else:
             _note(t("Sends the screen the presentations play on as the NDI source “SlideQueue Audience”, with the "
                     "system audio. It follows Display Setup: change the output screen there and NDI goes with it. "
                     "NDI adds this PC’s name automatically. Sending never interrupts playback; if the screen drops "
                     "out, the NDI mark in the main window turns red and SlideQueue tries again. Receive it in NDI "
                     "Studio Monitor or OBS on the same network."))
+
+        # ═══════════════ PERMISSIONS (Mac) ═══════════════
+        # 1.16.0, the owner's rule: a feature that needs a macOS permission is there and asks for it; here
+        # SlideQueue says what each permission gives it and what does not work without it (mac_permissions.py).
+        if MAC:
+            import mac_permissions
+            scroll = _page("permissions", t(mac_permissions.PAGE))
+            _note(t(mac_permissions.INTRO))
+            perm_states = mac_permissions.states()
+            for perm in mac_permissions.PERMISSIONS:
+                state = perm_states.get(perm["key"], "")
+                _sep()
+                head = ctk.CTkFrame(scroll, fg_color="transparent")
+                head.pack(fill="x", padx=16, pady=(6, 0))
+                ctk.CTkLabel(head, text=perm["name"], font=(FONT, F_BODY, "bold"), text_color=COLORS["text"],
+                             anchor="w").pack(side="left")
+                ctk.CTkLabel(head, text=t(mac_permissions.STATE_TEXT[state]), font=(FONT, F_CAP),
+                             text_color={"given": COLORS["success"], "not given": COLORS["amber"]}.get(
+                                 state, COLORS["text_muted"]), anchor="w").pack(side="left", padx=(12, 0))
+                _note(t(perm["access"]))
+                _note(t(mac_permissions.USES, what=t(perm["uses"])))
+                _note(t(mac_permissions.WITHOUT, what=t(perm["without"])))
+                label, call = mac_permissions.button(perm["key"], state)     # "Ask macOS" or its page
+                _Button(scroll, text=t(label), width=200, height=H_INPUT,
+                        fg_color=COLORS["bg_input"], hover_color=COLORS["border"], text_color=COLORS["text"],
+                        font=(FONT, F_BODY), corner_radius=R_CTRL,
+                        command=lambda key=perm["key"], call=call: call(key)).pack(
+                    anchor="w", padx=16, pady=(2, 6))
+            _sep()
+            _note(t(mac_permissions.RESTART_NOTE))
 
         # ═══════════════ STARTUP (on the General page) ═══════════════
         scroll = pages["general"]
@@ -2029,7 +2191,8 @@ class PlaylistUI:
 
         # ═══════════════ ABOUT ═══════════════
         scroll = _page("about", t("About"), "SlideQueue")
-        ctk.CTkLabel(scroll, text=t("Version {version}", version=__version__), font=(FONT, F_CTRL),
+        ctk.CTkLabel(scroll, text=version_line(__version__, BUILD),
+                     font=(FONT, F_CTRL),
                      text_color=COLORS["text"], anchor="w").pack(anchor="w", padx=16, pady=(0, 2))
         ctk.CTkLabel(scroll, text=t("The presentation playlist for live events."), font=(FONT, F_BODY),
                      text_color=COLORS["text_dim"], anchor="w").pack(anchor="w", padx=16, pady=(0, 10))
@@ -2039,6 +2202,21 @@ class PlaylistUI:
                             text_color=COLORS["blue"], anchor="w", cursor="hand2")
         site.pack(anchor="w", padx=16, pady=(0, 12))
         site.bind("<Button-1>", lambda _e: webbrowser.open(WEBSITE))
+        # 1.16.0: where to ask for something, and how to support the tools. Opened on a click, nothing before.
+        asking = ctk.CTkFrame(scroll, fg_color="transparent")
+        asking.pack(anchor="w", padx=16, pady=(0, 12))
+        _Button(asking, text=t("Request a feature or report a problem"), width=300, height=H_INPUT,
+                fg_color=COLORS["bg_input"], hover_color=COLORS["border"], text_color=COLORS["text"],
+                font=(FONT, F_BODY), corner_radius=R_CTRL,
+                command=lambda: webbrowser.open(ISSUES_URL)).pack(side="left", padx=(0, 10))
+        ctk.CTkLabel(asking, text=SUPPORT_EMAIL, font=(FONT, F_BODY), text_color=COLORS["text_dim"],
+                     anchor="w").pack(side="left")
+        ctk.CTkLabel(scroll, text=t("Free to use. If it saved your show, help me build the next one."),
+                     font=(FONT, F_BODY), text_color=COLORS["text_dim"], anchor="w",
+                     justify="left").pack(anchor="w", padx=16, pady=(0, 6))
+        _Button(scroll, text=t("Support these tools"), width=190, height=H_INPUT, fg_color=COLORS["accent"],
+                font=(FONT, F_BODY), corner_radius=R_CTRL,
+                command=lambda: webbrowser.open(SUPPORT_URL)).pack(anchor="w", padx=16, pady=(0, 12))
         papers = ctk.CTkFrame(scroll, fg_color="transparent")
         papers.pack(anchor="w", padx=16, pady=(0, 12))
         # Shown when the file ships with the app: the licence, and the open-source components' notices.
@@ -2129,8 +2307,7 @@ class PlaylistUI:
                         "vars": {"osc_port": osc_port, "osc_enabled": osc_enabled, "remote_port": remote_port,
                                  "room_on": rcm_on, "room_token": rcm_token, "machines_find": m_find,
                                  "watch_folder": watch_var, "profile": profile_var}}
-        if not MAC:                              # a Mac has no NDI page, so no such variable
-            dlg.settings["vars"]["ndi_enabled"] = ndi_enabled
+        dlg.settings["vars"]["ndi_enabled"] = ndi_enabled
 
     def prompt_room_control(self) -> None:
         """The one-time question (main.py asks at launch until it is answered): will OnQue Room
@@ -2510,6 +2687,117 @@ class PlaylistUI:
         else:
             self._playlist.add(url); self.refresh()
         self._url_var.set("")
+
+    def show_permissions(self, keys: list, ask: Callable, skip: Callable, states: Callable):
+        """SlideQueue's own pop-up for macOS permissions that are needed and missing (1.16.0 build 9; when it
+        comes up is mac_permissions.Asker's business: ahead of a show, never during one). For each of *keys*:
+        its name, what SlideQueue uses it for, what does not work without it, and one button that asks
+        (ask(key): macOS's own box, or the page in System Settings where macOS has no box). It looks again
+        every two seconds and closes by itself once everything is allowed. "Later" just closes it;
+        "Don't ask again" hands the keys still missing to skip(). Returns the window."""
+        import mac_permissions
+        dlg = _Window(self._root)
+        dlg.title(t(mac_permissions.ASK_TITLE))
+        dlg.resizable(False, False)
+        dlg.configure(bg=COLORS["bg_card"])
+        dlg.transient(self._root)
+        dark_title_bar(dlg)
+
+        def _center():
+            dlg.update_idletasks()
+            x = self._root.winfo_rootx() + (self._root.winfo_width() - dlg.winfo_width()) // 2
+            y = self._root.winfo_rooty() + (self._root.winfo_height() - dlg.winfo_height()) // 2
+            dlg.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        dlg.after(10, _center)
+
+        outer = ctk.CTkFrame(dlg, fg_color=COLORS["bg_card"], corner_radius=0)
+        outer.pack(fill="both", expand=True, padx=24, pady=20)
+        wrap = 520
+
+        def _text(parent, text, color="text_dim", bold=False, size=F_BODY):
+            label = ctk.CTkLabel(parent, text=text, font=(FONT, size, "bold") if bold else (FONT, size),
+                                 text_color=COLORS[color], anchor="w", justify=_justify(), wraplength=wrap)
+            label.pack(anchor="w", pady=(0, 4))
+            return label
+
+        _text(outer, t(mac_permissions.ASK_TITLE), "text", bold=True, size=F_HEAD)
+        _text(outer, t(mac_permissions.ASK_INTRO))
+        by_key = {p["key"]: p for p in mac_permissions.PERMISSIONS}
+        rows = {}
+        for key in keys:
+            perm = by_key[key]
+            card = ctk.CTkFrame(outer, fg_color=COLORS["bg_input"], corner_radius=R_CTRL)
+            card.pack(fill="x", pady=(8, 0))
+            inner = ctk.CTkFrame(card, fg_color="transparent")
+            inner.pack(fill="x", padx=14, pady=10)
+            head = ctk.CTkFrame(inner, fg_color="transparent")
+            head.pack(fill="x")
+            ctk.CTkLabel(head, text=perm["name"], font=(FONT, F_CTRL, "bold"), text_color=COLORS["text"],
+                         anchor="w").pack(side="left")
+            state = ctk.CTkLabel(head, text=t(mac_permissions.STATE_TEXT["not given"]), font=(FONT, F_CAP),
+                                 text_color=COLORS["amber"], anchor="w")
+            state.pack(side="left", padx=(12, 0))
+            _text(inner, t(mac_permissions.USES, what=t(perm["uses"])))
+            _text(inner, t(mac_permissions.WITHOUT, what=t(perm["without"])))
+            if key == "full_disk":
+                _text(inner, t(mac_permissions.FULL_DISK_HOW))
+            label = mac_permissions.ASK_MACOS if perm.get("ask") == "macos" else mac_permissions.OPEN
+            _Button(inner, text=t(label), width=200, height=H_INPUT, fg_color=TONES["blue"][0],
+                    hover_color=TONES["blue"][1], text_color=TONES["blue"][2], border_width=1,
+                    border_color=TONES["blue"][3], font=(FONT, F_BODY), corner_radius=R_CTRL,
+                    command=lambda k=key: ask(k)).pack(anchor="w", pady=(4, 0))
+            rows[key] = state
+
+        timer = [None]
+
+        def _close():
+            if timer[0] is not None:
+                try:
+                    self._root.after_cancel(timer[0])
+                except Exception:                           # noqa: BLE001
+                    pass
+                timer[0] = None
+            if dlg.winfo_exists():
+                dlg.destroy()
+
+        def _missing() -> list:
+            try:
+                now = states()
+            except Exception:                               # noqa: BLE001
+                now = {}
+            return [k for k in keys if now.get(k) != "given"]
+
+        def look_again():
+            timer[0] = None
+            if not dlg.winfo_exists():
+                return
+            missing = _missing()
+            for key, label in rows.items():
+                given = key not in missing
+                label.configure(text=t(mac_permissions.STATE_TEXT["given" if given else "not given"]),
+                                text_color=COLORS["success" if given else "amber"])
+            if not missing:
+                _close()
+                return
+            timer[0] = self._root.after(2000, look_again)
+
+        def _never():
+            missing = _missing()
+            _close()
+            skip(missing)
+
+        foot = ctk.CTkFrame(outer, fg_color="transparent")
+        foot.pack(fill="x", pady=(14, 0))
+        _Button(foot, text=t(mac_permissions.LATER), width=110, height=H_INPUT, fg_color=COLORS["bg_input"],
+                hover_color=COLORS["border"], text_color=COLORS["text"], font=(FONT, F_BODY),
+                corner_radius=R_CTRL, command=_close).pack(side="right")
+        _Button(foot, text=t(mac_permissions.NEVER), width=150, height=H_INPUT, fg_color="transparent",
+                hover_color=COLORS["border"], text_color=COLORS["text_dim"], font=(FONT, F_BODY),
+                corner_radius=R_CTRL, command=_never).pack(side="right", padx=(0, 8))
+        dlg.protocol("WM_DELETE_WINDOW", _close)
+        dlg.look_again = look_again
+        timer[0] = self._root.after(2000, look_again)
+        return dlg
 
     def _show_slides_warning(self, url: str, on_proceed: Callable[[str], None]) -> None:
         """Show the Google Slides permissions reminder modal."""

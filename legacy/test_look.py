@@ -431,6 +431,50 @@ def s_settings() -> None:
     import version
     about = shown(st["pages"]["about"])
     check(any(version.__version__ in x for x in about), f"S3. About: {about}")
+    if version.BUILD:
+        check(any(f"{version.__version__}, build {version.BUILD}" in x for x in about),
+              f"S3. About says which build this is: {about}")
+    else:                                # the published build (BUILD = 0): the version alone, no build anywhere
+        check(f"Version {version.__version__}" in about and not any("build " in x.lower() for x in about[:3]),
+              f"S3. About of the published build says the version alone: {about}")
+
+    # S6 (1.16.0): About carries the way to support the tools and where to ask for something. Nothing is
+    # opened, and nothing is fetched, until the operator clicks.
+    import webbrowser
+    import customtkinter
+
+    def about_buttons(widget, out):
+        if isinstance(widget, customtkinter.CTkButton):
+            out[widget.cget("text")] = widget
+        for child in widget.winfo_children():
+            about_buttons(child, out)
+        return out
+
+    opened = []
+    real_open = webbrowser.open
+    webbrowser.open = lambda url, *a, **k: opened.append(url) or True
+    try:
+        st["show"]("general")
+        st["show"]("about")
+        pump(u)
+        found = about_buttons(st["pages"]["about"], {})
+        support, ask = found.get("Support these tools"), found.get("Request a feature or report a problem")
+        check("Free to use. If it saved your show, help me build the next one." in about
+              and "support@onque.io" in about and support is not None and ask is not None,
+              f"S6. About: the support line, both links and the address: {about}")
+        check(opened == [], f"S6. nothing is opened before a click: {opened}")
+        if support is not None and ask is not None:
+            support.invoke()
+            ask.invoke()
+        check(opened == ["https://ko-fi.com/emmanuelferron", "https://github.com/OnQue-Tools/SlideQueue/issues"],
+              f"S6. a click opens the page in the browser: {opened}")
+    finally:
+        webbrowser.open = real_open
+    import web_remote
+    import pdf_viewer as _pv
+    for name, src in (("the web remote", web_remote.PAGE if hasattr(web_remote, "PAGE") else ""),
+                      ("the PDF presenter screen", open(_pv.__file__, encoding="utf-8").read())):
+        check("ko-fi" not in src.lower(), f"S6. no support link on {name}")
     close(u)
 
 

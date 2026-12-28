@@ -141,11 +141,11 @@ def test_the_not_shown_line_is_translated():
     assert i18n.HE.get(line), "no Hebrew for the not-shown line"
 
 
-def _screen(rect):
+def _screen(rect, **kw):
     root = tk.Tk()
     root.withdraw()
     store = new_store()
-    screen = HoldingScreen(root, lambda: tuple(rect) if rect else None, store)
+    screen = HoldingScreen(root, lambda: tuple(rect) if rect else None, store, **kw)
     return root, store, screen
 
 
@@ -181,6 +181,47 @@ def test_screen_shows_between_talks_stretched_on_the_output_monitor():
         _settle(root)
         assert not screen.visible
         screen.update("IDLE")                                            # Clear screen
+        _settle(root)
+        assert screen.visible
+    finally:
+        root.destroy()
+
+
+def test_screen_is_lifted_above_the_macs_menu_bar_each_time_it_shows():
+    # A Mac shows its menu bar on every screen; a plain window sits under it ("Chrome File Edit ..." stayed
+    # above the background after a Google deck was cleared, the owner, 2026-12-27). The window is lifted by
+    # its title, each time it comes back, and never while it is hidden.
+    lifted = []
+    root, store, screen = _screen([100, 50, 400, 300], lift=lambda title: lifted.append(title) or True)
+    try:
+        screen.update("IDLE")                             # no image: no window, nothing to lift
+        _settle(root)
+        assert lifted == [], lifted
+        store.put(image_bytes(), NAME)
+        screen.update("IDLE")
+        _settle(root)
+        assert lifted == [holding.TITLE], lifted
+        assert screen._win.title() == holding.TITLE
+        screen.update("LOADING")                          # still showing: not lifted again
+        _settle(root)
+        assert lifted == [holding.TITLE], lifted
+        screen.update("LIVE")
+        _settle(root)
+        assert lifted == [holding.TITLE], lifted
+        screen.update("IDLE")                             # back after the deck
+        _settle(root)
+        assert lifted == [holding.TITLE, holding.TITLE], lifted
+    finally:
+        root.destroy()
+
+
+def test_a_lift_that_fails_never_takes_the_background_away():
+    def broken(_title):
+        raise RuntimeError("no window server")
+    root, store, screen = _screen([100, 50, 400, 300], lift=broken)
+    try:
+        store.put(image_bytes(), NAME)
+        screen.update("IDLE")
         _settle(root)
         assert screen.visible
     finally:

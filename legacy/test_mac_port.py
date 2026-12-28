@@ -167,16 +167,21 @@ def test_save_view_of_a_pdf_reads_its_presenter_screen():
                       "pdf": {"split": 0.4, "notes": 0.5, "text": 2}}], saved
 
 
-def test_save_view_of_any_other_deck_says_it_is_not_on_the_mac_yet():
+def test_save_view_with_nothing_on_the_screen_answers_with_a_reason():
+    # 1.16.0: every kind of deck with a presenter view has Save view on a Mac (test_player_mac.py); a press
+    # that finds no deck there still gets an answer, never silence
+    import time
     p, events = _fresh_player()
-    # 1.17.0: PowerPoint's is read (test_player_mac.py); Keynote and a web deck still answer where it works
-    for kind in ("key", "url"):
+    for kind in ("pptx", "key", "url"):
         del events[:]
         p._current_type = kind
         p.save_view("talk")
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not events:
+            time.sleep(0.01)
         saved = [d for k, d in events if k == "view_saved"]
-        assert len(saved) == 1 and saved[0]["name"] == "talk" and saved[0]["error"] == p.SAVE_VIEW_NOT_HERE, saved
-    assert "PowerPoint" in p.SAVE_VIEW_NOT_HERE and "PDF" in p.SAVE_VIEW_NOT_HERE
+        assert len(saved) == 1 and saved[0]["name"] == "talk" and saved[0]["error"], (kind, saved)
+    p.shutdown()
 
 
 def test_the_windows_only_calls_answer_quietly():
@@ -186,7 +191,8 @@ def test_the_windows_only_calls_answer_quietly():
     assert p.deck_handles_key("next") is False
     assert p.web_deck_in_front() is False
     assert p.google_signed_in() is False
-    assert p.begin_sign_in() == p.SIGN_IN_NOT_ON_MAC
+    assert p.begin_sign_in() is None             # 1.16.0: signing in works on a Mac (test_mac_signin.py)
+    assert p.queue_holds(3) is None              # 1.16.0: Windows starts PowerPoint ahead (test_pptx_warm.py)
     p.end_sign_in()
 
 

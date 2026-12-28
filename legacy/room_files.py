@@ -25,6 +25,7 @@ IN_USE = "in use: clear the screen first"
 MAX_DECK = 20 * 1024 * 1024 * 1024               # any file (1.9.0: a video too), not only a deck
 KEEP_FINISHED_S = 600                 # a finished copy-in stays listed this long
 CHUNK = 1 << 20
+REPLACE_WAIT_S = 4.0                             # a file open for a moment (its fingerprint being taken)
 SOURCE_GONE = "the source can't be read (USB removed?)"
 
 
@@ -457,7 +458,7 @@ class RoomFiles:
                     job["_staged"] = staged
                 self._finish(job, "staged", IN_USE)
                 return
-            os.replace(tmp, dst)                                 # appears whole, at once
+            self._put_in_place(tmp, dst)                         # appears whole, at once
             self._finish(job, "done", None)
         except _SourceGone:
             self._finish(job, "failed", SOURCE_GONE)
@@ -473,6 +474,19 @@ class RoomFiles:
                     os.remove(tmp)
             except OSError:
                 pass
+
+    def _put_in_place(self, tmp: str, dst: str) -> None:
+        """os.replace, waiting out a file that is open for a moment: Windows refuses to replace a file while
+        SlideQueue itself reads it for its fingerprint (1.16.0). One that stays open is still "in use"."""
+        end = time.time() + REPLACE_WAIT_S
+        while True:
+            try:
+                os.replace(tmp, dst)
+                return
+            except PermissionError:
+                if time.time() >= end or self._stop.is_set():
+                    raise
+                time.sleep(0.2)
 
     def staged_path(self, iid) -> Optional[str]:
         """The file a copy-in kept aside (see imports), or None."""

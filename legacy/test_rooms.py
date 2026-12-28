@@ -388,7 +388,7 @@ def test_outside_room_control_nothing_changes():
 
 def test_one_clicker_moves_the_rooms_backup_and_never_another_hall():
     import main as app_main
-    import player
+    player = app_main.player                                 # the Mac's own player on a Mac (clicker: 1.16.0)
     a = Pc("A Main", room="room_a1")
     backup = Pc("A Backup", room="room_a1")
     other = Pc("B Main", room="room_b2")

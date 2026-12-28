@@ -180,6 +180,13 @@ def main():
     assert st == 404, st
     print("ok  relay /m/<mid>/ arms B; unknown machines and paths are refused")
 
+    # 3b. Save view goes through the relay too: the page shows the button for the machine it is looking at.
+    # (Build 6 and before: 404 "not found" from A, though next and previous went through; reported 2026-12-27.)
+    st_b, own = req(b.port, "POST", "/deck/save-view", {}, token="s3cret")
+    st, res = req(a.port, "POST", f"/m/{b.id}/deck/save-view", {})
+    assert (st, res) == (st_b, own) and res.get("error") != "not found", (st, res, st_b, own)
+    print("ok  relay /m/<mid>/deck/save-view reaches B: A passes on B's own answer")
+
     # 4. a slide change made ON B (not through SlideQueue) shows on A
     b.local_move(7)
     wait(lambda: a.fleet.snapshot()["machines"][0]["slide"]["current"] == 7, "local move seen on A")

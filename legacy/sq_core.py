@@ -33,6 +33,7 @@ from typing import Callable, Optional
 import web_decks
 from file_types import KEY_NEEDS_MAC, is_playable, item_type_for
 from machine_id import platform_name
+from version import BUILD
 from playlist import DeckState, Playlist, PlaylistItem, name_order
 
 
@@ -83,6 +84,8 @@ class CommandCore:
         save_view: Optional[Callable[[str], None]] = None,
         notes_open: Callable[[], bool] = lambda: False,
         platform: str = sys.platform,
+        pptx_in_keynote: Callable[[], bool] = lambda: False,
+        alone: Callable[[], bool] = lambda: False,
     ) -> None:
         self._notes_open = notes_open    # → player.notes_open(): Google's notes window is open for the deck on air
         # Each deck keeps its Presenter View (1.11.0, see deck_views.py). Both are None where there is no
@@ -117,6 +120,8 @@ class CommandCore:
         self._room = room                    # → {"key", "name"}: the room Room Control put this PC in ("" = none)
         self._version = version or ""        # this SlideQueue's version, reported in /status
         self._platform = platform            # decides which decks play here (.key: Mac only)
+        self._pptx_in_keynote = pptx_in_keynote  # Mac: Settings plays PowerPoint files with Keynote
+        self._alone = alone                  # → this SlideQueue works alone (1.16.0): see fleet.ALONE_NOT_SENT
 
         # id of the item that is LIVE or LOADING (None if the output is idle)
         self._active_id: Optional[int] = None
@@ -331,8 +336,10 @@ class CommandCore:
             "folder_scanned": bool(self._folder_scanned()),
             "imports": self._imports_info(),
             "room_control": bool(self._room_control()),
+            "alone": bool(self._alone()),
             "room": dict(self._room() or {"key": "", "name": ""}),
             "version": self._version,
+            "build": BUILD,                      # which build of that version (version.py says why)
             "holding": self._holding_info(),
             "display": self._display_info(),
             "can_save_view": not self._save_view_refusal(),
@@ -352,14 +359,30 @@ class CommandCore:
     @staticmethod
     def _view_name(item: Optional[PlaylistItem]) -> Optional[str]:
         """What the item's saved view is filed under, None when it can have none. A file by its name (a
-        PowerPoint deck; a link file: 1.12.0, Google Slides; a PDF: 1.13.0); a pasted address by the Google
-        deck's id."""
+        PowerPoint deck; a link file: 1.12.0, Google Slides; a PDF: 1.13.0; a Keynote deck: 1.16.0); a
+        pasted address by the Google deck's id."""
         if item is None:
             return None
         if item.is_url:
             deck = web_decks.deck_id(item.path_or_url)
             return f"google-slides-{deck}" if deck else None
-        return item.display_name if item.item_type in ("pptx", "link", "pdf") else None
+        return item.display_name if item.item_type in ("pptx", "link", "pdf", "key") else None
+
+    def live_view_name(self) -> Optional[str]:
+        """The name the deck on air (or loading) files its view under, None with none. Main thread."""
+        return self._view_name(self._active_item())
+
+    def view_names_here(self) -> set:
+        """Every name a saved view can belong to on this machine now: the queue, the watch folder and, with
+        day folders, every day of the show. Main thread."""
+        present = set(self._file_names())
+        present.update(self._view_name(it) or "" for it in self._pl.items if it.is_url)
+        present.update(f.get("filename", "") for f in self._folder_provider())
+        if self._days_info() is not None:
+            for listing in self._tree().values():
+                present.update(f.get("filename", "") for f in listing)
+        present.discard("")
+        return present
 
     def _mark_views(self) -> None:
         for it in self._pl.items:
@@ -380,14 +403,7 @@ class CommandCore:
                 return                                    # nothing saved: nothing to count down
             if self._watch_folder() and not (self._folder_ok() and self._folder_scanned()):
                 return                                    # a watch folder not read yet, or out of reach
-            present = set(self._file_names())
-            present.update(self._view_name(it) or "" for it in self._pl.items if it.is_url)
-            present.update(f.get("filename", "") for f in self._folder_provider())
-            if self._days_info() is not None:
-                for listing in self._tree().values():
-                    present.update(f.get("filename", "") for f in listing)
-            present.discard("")
-            if views.sweep(present):
+            if views.sweep(self.view_names_here()):
                 self._mark_views()
         except Exception as exc:                            # noqa: BLE001
             print(f"[core] saved views not swept: {exc}")
@@ -409,10 +425,17 @@ class CommandCore:
             # 1.13.0, a PDF: SlideQueue's own presenter screen, {"split", "notes", "text"} when saved, else
             # None (the screen then opens at its defaults).
             return views.pdf_view(item.display_name)
+        if item.item_type == "key" or (item.item_type == "pptx" and self._platform == "darwin"
+                                       and self._pptx_in_keynote()):
+            # 1.16.0, Keynote: {"sets", "active"}, Keynote's presenter display layout, when this deck has
+            # one saved, else None. The layout is Keynote's for every deck together: the player writes a
+            # saved one before the show and gives Keynote its own back when the deck comes off air, so a
+            # deck with nothing saved needs nothing.
+            return views.key_view(item.display_name) if self._platform == "darwin" else None
         if item.item_type != "pptx":
             return None
         if self._platform == "darwin":
-            # 1.17.0, PowerPoint for Mac: {"split", "notes", "zoom"} for a deck saved on a Mac. Once one deck
+            # 1.16.0, PowerPoint for Mac: {"split", "notes", "zoom"} for a deck saved on a Mac. Once one deck
             # in the queue has one, every other gets {} (PowerPoint keeps the last show's view for the next:
             # the player puts back the one it found). A view saved on a PC is a pair of registry values and
             # a text level: not used here, as a Mac's is not used on a PC.
@@ -435,6 +458,8 @@ class CommandCore:
             # SlideQueue's own presenter screen: it fills the presenter screen only when there is one
             return "" if self._notes_open() else ("The presenter screen is not open for this deck "
                                                   "(it needs a second screen)")
+        if item.item_type == "key":              # Keynote's presenter display: the player says if there is none
+            return ""
         if item.item_type != "pptx" and not self._notes_open():      # a web deck: only Google's has the window
             return "The speaker notes window is not open for this deck"
         return ""
@@ -843,6 +868,23 @@ class CommandCore:
             if item is not None and item.state == DeckState.LOADING:
                 item.state = DeckState.LIVE
                 self._publish_state()
+        elif kind == "show_ended":
+            # 1.16.0: Esc in PowerPoint, Keynote or the PDF window, or a click past the last slide, ends the
+            # show in that program. SlideQueue was not told, kept the deck LIVE and with it kept the
+            # background between talks hidden: the Output stayed on the desktop. The deck is cleared as
+            # Disarm clears it. Only the deck on air: the word can come late, about a deck closed a moment ago.
+            item = self._active_item()
+            path = str(event.get("path") or "")
+            def same(a: str) -> str:
+                return a if a.startswith(("http://", "https://")) else os.path.normcase(os.path.normpath(a))
+            if (item is None or item.state != DeckState.LIVE or not path
+                    or same(str(item.path_or_url)) != same(path)):
+                return
+            self._close_current()
+            self._idle_active()
+            self._drop_strays()
+            self.log("system", f"{item.name}: the show ended (Esc, or past the last slide): output cleared")
+            self._publish_state()
         elif kind == "open_failed":
             item = self._active_item()
             error = str(event.get("error") or "unknown error")
@@ -858,7 +900,7 @@ class CommandCore:
             self._publish_state()
         elif kind == "view_saved":                       # 1.11.0: the player's answer to save_view
             name, text, error = str(event.get("name") or ""), event.get("text"), str(event.get("error") or "")
-            web, pdf, mac = event.get("web"), event.get("pdf"), event.get("mac")
+            web, pdf, mac, key = event.get("web"), event.get("pdf"), event.get("mac"), event.get("key")
             for it in self._pl.items:                    # a pasted address is filed under the deck's id
                 if it.is_url and self._view_name(it) == name:
                     name_shown = it.name
@@ -875,7 +917,11 @@ class CommandCore:
                 if self._views is not None:
                     self._views.put_pdf(name, float(pdf["split"]), pdf.get("notes"), pdf.get("text"))
                 self.log("system", f"view saved: {name_shown}")
-            elif isinstance(mac, dict):                  # 1.17.0, PowerPoint for Mac: read at the press
+            elif isinstance(key, dict):                  # 1.16.0, Keynote: its presenter display layout
+                if self._views is not None:
+                    self._views.put_key(name, key)
+                self.log("system", f"view saved: {name_shown}")
+            elif isinstance(mac, dict):                  # 1.16.0, PowerPoint for Mac: read at the press
                 if self._views is not None:
                     self._views.put_mac(name, float(mac["split"]), float(mac["notes"]), mac.get("zoom"))
                 self.log("system", f"view saved: {name_shown}")

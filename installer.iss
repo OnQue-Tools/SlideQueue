@@ -6,7 +6,18 @@
 ; Everything else is a plain default and may differ from the original.
 
 #ifndef AppVersion
-  #define AppVersion "1.17.0"
+  #define AppVersion "1.16.0"
+#endif
+; Which build of that version (legacy/version.py says why). Windows' list of programs shows the version alone;
+; Setup's own file version and file name carry the build, so two builds that are tried are told apart.
+#ifndef AppBuild
+  #define AppBuild "0"
+#endif
+; Build 0 is the published one: its Setup is named by the version alone, as 1.15.0's was.
+#if AppBuild == "0"
+  #define SetupName "SlideQueue_Setup_" + AppVersion
+#else
+  #define SetupName "SlideQueue_Setup_" + AppVersion + "_build" + AppBuild
 #endif
 ; 1.14.0: who publishes it. build_installer.py passes these from legacy/version.py.
 #ifndef AppPublisher
@@ -27,7 +38,7 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}
 AppCopyright=Copyright (C) {#AppYear} {#AppPublisher}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.{#AppBuild}
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription=SlideQueue Setup
 VersionInfoProductName=SlideQueue
@@ -36,7 +47,7 @@ DefaultDirName={autopf}\SlideQueue
 DefaultGroupName=SlideQueue
 UninstallDisplayIcon={app}\SlideQueue.exe
 OutputDir=installer_output
-OutputBaseFilename=SlideQueue_Setup_{#AppVersion}
+OutputBaseFilename={#SetupName}
 SetupIconFile=files\slidequeue_icon.ico
 Compression=lzma2
 SolidCompression=yes

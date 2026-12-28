@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import threading
 import time
 
@@ -32,6 +33,34 @@ FOUND = {"split": 0.4917, "notes": 0.2838, "zoom": 100}      # PowerPoint's own 
 SAVED = {"split": 0.7, "notes": 0.5, "zoom": 200}
 
 
+K_OWN = {"sets": [{"ConfigurationSetUUID": "5BB0", "ConfigurationSetConfigurationData": [
+    {"PresenterNotesTextScaleFactor": 1.0, "VisibleElementIdentifiers": ["slide", "clock"]}]}], "active": "5BB0"}
+K_SAVED = {"sets": [{"ConfigurationSetUUID": "5BB0", "ConfigurationSetConfigurationData": [
+    {"PresenterNotesTextScaleFactor": 2.0, "VisibleElementIdentifiers": ["slide", "notes", "timer"]}]}],
+    "active": "5BB0"}
+
+
+class FakeKeynoteLayout:
+    """Keynote's presenter display layout in its settings (keynote_screens.read_view / write_view)."""
+    def __init__(self):
+        self.now, self.access, self.calls = K_OWN, True, []
+
+    def _check(self):
+        if not self.access:
+            from keynote_screens import VIEW_NEEDS_ACCESS, NeedsFullDiskAccess
+            raise NeedsFullDiskAccess(VIEW_NEEDS_ACCESS)
+
+    def read(self, run=None):
+        self.calls.append("read")
+        self._check()
+        return self.now
+
+    def write(self, view, run=None):
+        self.calls.append("write")
+        self._check()
+        self.now = view
+
+
 class FakeDeck:
     def __init__(self, bundle_id):
         self.bundle_id = bundle_id
@@ -46,6 +75,9 @@ class FakeDeck:
         self.view = dict(FOUND)                    # PowerPoint's Presenter View; None = not on the screen
         self.apply_ok = True
         self.raise_on_view = None
+        self.starts = []                           # "start" (the app's own way) / "start_alone"
+        self.fill_ok = True
+        self.raise_on_fill = None
 
     def open(self, path, cancelled):
         self.calls.append(("open", path))
@@ -59,7 +91,20 @@ class FakeDeck:
                 time.sleep(0.01)
 
     def start(self, cancelled):
+        layout = state.get("layout")
+        self.layout_at_start = layout.now if layout is not None else None     # what Keynote would come up with
+        self.starts.append("start")
         return self.pos
+
+    def start_alone(self, cancelled):
+        self.starts.append("start_alone")
+        return self.pos
+
+    def fill(self, rect):
+        self.calls.append(("fill", tuple(rect)))
+        if self.raise_on_fill:
+            raise self.raise_on_fill
+        return self.fill_ok
 
     def next(self):
         self.calls.append(("next",))
@@ -123,6 +168,11 @@ def reset(installed=(KEYNOTE_ID, POWERPOINT_ID), deck_setup=None):
     player_mac.set_pptx_app("powerpoint")
     player_mac.VIEW_WAIT_S = 0.05
     player_mac._found_view = None
+    layout = FakeKeynoteLayout()
+    own_file = os.path.join(tempfile.mkdtemp(prefix="sq_player_mac_"), "keynote_own_view.json")
+    player_mac._read_keynote_view, player_mac._write_keynote_view = layout.read, layout.write
+    player_mac._keynote_own_file = lambda: own_file
+    state.update(layout=layout, own_file=own_file)
     set_screens(SMALL, LAPTOP, True)
     state.update(events=events, made=made, maps=maps, decks=decks)
     return events
@@ -341,7 +391,7 @@ def test_keynote_slides_on_the_right_screen_say_nothing():
     assert [e for e in events if e["type"] == "notice"] == [], events
 
 
-# ── a deck's saved Presenter View in PowerPoint (1.17.0) ──────────────────────
+# ── a deck's saved Presenter View in PowerPoint (1.16.0) ──────────────────────
 
 def view_calls(deck):
     return [c for c in deck.calls if c[0] in ("read_view", "apply_view")]
@@ -433,6 +483,54 @@ def test_keynote_is_never_asked_for_a_view():
     assert view_calls(last_deck()) == []
 
 
+# ── PowerPoint without Presenter View (1.16.0): a show in a window, made full screen on the Output screen ──
+
+def test_powerpoint_without_presenter_view_fills_the_output_screen():
+    events = reset()
+    set_screens(SMALL, LAPTOP, False)
+    open_and_drain("/d/a.pptx")
+    d = last_deck()
+    assert d.starts == ["start_alone"], d.starts
+    assert ("fill", (-1920, 0, 1920, 1080)) in d.calls, d.calls
+    assert any(e["type"] == "open_done" for e in events) and notices(events) == [], events
+
+
+def test_powerpoint_with_presenter_view_starts_as_before():
+    reset()
+    open_and_drain("/d/a.pptx")
+    assert last_deck().starts == ["start"] and not any(c[0] == "fill" for c in last_deck().calls)
+
+
+def test_keynote_without_presenter_view_starts_its_own_way():
+    reset()
+    set_screens(SMALL, LAPTOP, False)
+    open_and_drain("/d/k.key")
+    assert last_deck().starts == ["start"] and not any(c[0] == "fill" for c in last_deck().calls)
+    player_mac.set_pptx_app("keynote")
+    open_and_drain("/d/a.pptx")
+    assert last_deck().starts == ["start"] and not any(c[0] == "fill" for c in last_deck().calls)
+
+
+def test_a_show_that_stays_in_a_window_is_said_and_stays_live():
+    def stuck(d):
+        d.fill_ok = False
+        d.wins = [ShowWindow("slides", 0, 33, 1512, 863)]       # where PowerPoint opened it: not the Output
+    events = reset(deck_setup=stuck)
+    set_screens(SMALL, LAPTOP, False)
+    open_and_drain("/d/a.pptx")
+    assert any(e["type"] == "open_done" for e in events) and player_mac.current_type() == "pptx"
+    assert notices(events) == ["PowerPoint's show is in a window: it could not be made full screen"], events
+
+    def refused(d):
+        d.raise_on_fill = NeedsAccessibilityError("not allowed assistive access", -25211)
+    events = reset(deck_setup=refused)
+    set_screens(SMALL, LAPTOP, False)
+    open_and_drain("/d/a.pptx")
+    assert any(e["type"] == "open_done" for e in events) and player_mac.current_type() == "pptx"
+    assert notices(events) == ["PowerPoint's show is in a window: SlideQueue needs Accessibility: "
+                               "System Settings → Privacy & Security → Accessibility"], events
+
+
 def test_presenter_view_off_reads_nothing():
     reset()
     set_screens(SMALL, LAPTOP, False)
@@ -465,14 +563,222 @@ def test_save_view_without_presenter_view_says_so():
     assert saved_events(events)[-1]["error"].startswith("SlideQueue needs Accessibility"), saved_events(events)
 
 
-def test_save_view_in_keynote_and_for_a_web_deck_says_where_it_works():
+# ── a deck's saved layout of Keynote's presenter display (1.16.0) ─────────────
+# The layout is Keynote's for every deck together, and Keynote keeps it: a saved one is written before the
+# show, and Keynote's own is given back when the deck comes off air.
+
+def close_and_drain():
+    player_mac.close_current()
+    assert player_mac._drain(5)
+
+
+def test_keynote_gets_the_saved_layout_before_the_show_and_its_own_back_after():
+    from keynote_screens import pending_own
+    events = reset()
+    open_and_drain("/d/t.key", view=K_SAVED)
+    assert last_deck().layout_at_start == K_SAVED, "the show started before the layout was in Keynote"
+    assert pending_own(state["own_file"]) == K_OWN            # kept in a file while the deck is on air
+    assert notices(events) == [], events
+    close_and_drain()
+    assert state["layout"].now == K_OWN and pending_own(state["own_file"]) is None
+
+
+def test_keynote_deck_with_nothing_saved_leaves_keynote_alone():
+    reset()
+    open_and_drain("/d/t.key")
+    assert last_deck().layout_at_start == K_OWN
+    assert state["layout"].calls == ["read"], state["layout"].calls     # read, for a Save view later
+    close_and_drain()
+    assert state["layout"].calls == ["read"] and state["layout"].now == K_OWN
+
+
+def test_keynote_layout_left_by_a_slidequeue_that_was_cut_short_is_undone_first():
+    from keynote_screens import pending_own, remember_own
+    reset()
+    state["layout"].now = K_SAVED                             # a deck's layout stayed in Keynote
+    remember_own(state["own_file"], K_OWN)
+    open_and_drain("/d/other.key")
+    assert last_deck().layout_at_start == K_OWN and pending_own(state["own_file"]) is None
+
+
+def test_keynote_without_a_presenter_display_is_not_touched():
+    reset()
+    set_screens(LAPTOP, LAPTOP, True)                         # one screen: Keynote shows no presenter display
+    open_and_drain("/d/t.key", view=K_SAVED)
+    assert state["layout"].calls == [] and state["layout"].now == K_OWN
+    reset()
+    set_screens(SMALL, LAPTOP, False)                         # presenter view off
+    open_and_drain("/d/t.key", view=K_SAVED)
+    assert state["layout"].calls == []
+
+
+def test_powerpoint_never_touches_keynotes_layout():
+    reset()
+    open_and_drain("/d/a.pptx", view=SAVED)
+    close_and_drain()
+    assert state["layout"].calls == []
+
+
+def test_save_view_reads_keynotes_layout_and_keynote_gets_its_own_back():
+    events = reset()
+    open_and_drain("/d/t.key")
+    state["layout"].now = K_SAVED                             # the operator arranged the presenter display
+    player_mac.save_view("t.key")
+    assert player_mac._drain(5)
+    assert saved_events(events) == [{"type": "view_saved", "name": "t.key", "text": None, "error": "",
+                                     "key": K_SAVED}], saved_events(events)
+    close_and_drain()
+    assert state["layout"].now == K_OWN, "the next deck would have inherited this one's layout"
+
+
+def test_save_view_of_a_powerpoint_file_played_in_keynote_reads_keynote():
     events = reset()
     player_mac.set_pptx_app("keynote")
     open_and_drain("/d/a.pptx")
     player_mac.save_view("a.pptx")
     assert player_mac._drain(5)
-    assert [e["error"] for e in saved_events(events)] == [player_mac.SAVE_VIEW_NOT_HERE], saved_events(events)
-    assert view_calls(last_deck()) == []
+    assert saved_events(events)[0]["key"] == K_OWN and saved_events(events)[0]["error"] == "", saved_events(events)
+    assert view_calls(last_deck()) == []                      # PowerPoint's Presenter View is not asked
+
+
+def test_save_view_in_keynote_with_one_screen_says_so():
+    events = reset()
+    set_screens(LAPTOP, LAPTOP, True)
+    open_and_drain("/d/t.key")
+    player_mac.save_view("t.key")
+    assert player_mac._drain(5)
+    got = saved_events(events)
+    assert len(got) == 1 and got[0]["error"] == "Keynote shows its presenter display on a second screen" \
+        and got[0].get("key") is None, got
+
+
+def test_keynote_layout_without_full_disk_access_says_so_and_the_show_plays():
+    from keynote_screens import VIEW_NEEDS_ACCESS, pending_own
+    events = reset()
+    state["layout"].access = False
+    open_and_drain("/d/t.key", view=K_SAVED)
+    assert any(e["type"] == "open_done" for e in events)
+    assert notices(events) == [VIEW_NEEDS_ACCESS], events
+    assert pending_own(state["own_file"]) is None             # nothing was put in Keynote: nothing to give back
+    player_mac.save_view("t.key")
+    assert player_mac._drain(5)
+    assert saved_events(events)[-1]["error"] == VIEW_NEEDS_ACCESS
+    del events[:]
+    open_and_drain("/d/u.key")                                # nothing saved: nothing to say
+    assert notices(events) == []
+
+
+# ── Google Slides: a deck's saved view of Google's notes window (1.16.0) ──────
+
+GOOGLE = "https://docs.google.com/presentation/d/abc/edit"
+WEB_VIEW = {"zoom": 2, "split": 0.4}
+
+
+class FakeSlides:
+    def __init__(self, notes=True, apply_ok=True):
+        self.notes_open, self._notes, self.apply_ok = False, notes, apply_ok
+        self.view = {"zoom": 0, "split": 0.5}
+        self.calls = []
+
+    def start(self, url, out, presenter, presenter_view):
+        self.calls.append("start")
+        self.notes_open = bool(presenter_view and self._notes)
+
+    def read_view(self):
+        self.calls.append("read_view")
+        return dict(self.view) if self.notes_open else None
+
+    def apply_view(self, view):
+        self.calls.append(("apply_view", dict(view)))
+        if self.notes_open and self.apply_ok:
+            self.view.update(view)
+        return bool(self.notes_open and self.apply_ok)
+
+    def keys(self, action, n=0):
+        self.calls.append(action)
+
+    def park(self):
+        self.calls.append("park")
+        self.notes_open = False
+
+    def quit(self):
+        pass
+
+
+def with_slides(**kw):
+    events = reset()
+    slides = FakeSlides(**kw)
+    player_mac._slides = None
+    player_mac._make_slides = lambda: slides
+    player_mac._chrome_version = lambda: "158.0"
+    return events, slides
+
+
+def open_url_and_wait(url, view=None):
+    player_mac.open_item(PlaylistItem(url, platform="darwin"), view=view)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if any(e["type"] in ("open_done", "open_failed") for e in state["events"]):
+            return
+        time.sleep(0.01)
+    raise AssertionError("the link never opened")
+
+
+def wait_saved(events):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not saved_events(events):
+        time.sleep(0.01)
+    return saved_events(events)
+
+
+def test_a_google_deck_gets_its_saved_view_once_the_notes_window_is_up():
+    events, slides = with_slides()
+    try:
+        open_url_and_wait(GOOGLE, view=WEB_VIEW)
+        assert slides.calls == ["start", ("apply_view", WEB_VIEW)], slides.calls
+        assert events[-1]["type"] == "open_done" and player_mac.notes_open() is True
+    finally:
+        player_mac._slides = None
+
+
+def test_a_google_deck_with_nothing_saved_or_no_notes_window_is_left_alone():
+    events, slides = with_slides()
+    try:
+        open_url_and_wait(GOOGLE)
+        assert slides.calls == ["start"]
+    finally:
+        player_mac._slides = None
+    events, slides = with_slides(notes=False)
+    try:
+        open_url_and_wait(GOOGLE, view=WEB_VIEW)
+        assert slides.calls == ["start"] and player_mac.notes_open() is False
+        assert events[-1]["type"] == "open_done"
+    finally:
+        player_mac._slides = None
+
+
+def test_save_view_reads_googles_notes_window():
+    events, slides = with_slides()
+    try:
+        open_url_and_wait(GOOGLE)
+        slides.view = dict(WEB_VIEW)                         # the operator dragged and enlarged
+        player_mac.save_view("google-slides-abc")
+        assert wait_saved(events) == [{"type": "view_saved", "name": "google-slides-abc", "text": None,
+                                       "error": "", "web": WEB_VIEW}], saved_events(events)
+    finally:
+        player_mac._slides = None
+
+
+def test_save_view_without_googles_notes_window_says_so():
+    events, slides = with_slides(notes=False)
+    try:
+        open_url_and_wait(GOOGLE)
+        player_mac.save_view("google-slides-abc")
+        got = wait_saved(events)
+        assert len(got) == 1 and got[0]["web"] is None and got[0]["error"] == player_mac.NOTES_CLOSED, got
+        assert "speaker notes window is not open" in player_mac.NOTES_CLOSED
+    finally:
+        player_mac._slides = None
 
 
 # ── the core logs player notices ──────────────────────────────────────────────

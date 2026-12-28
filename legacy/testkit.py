@@ -26,6 +26,12 @@ def mac_only(fn):
     return fn
 
 
+def windows_only(fn):
+    """A test of the Windows player (player.py does not import elsewhere): skipped on a Mac."""
+    fn.windows_only = True
+    return fn
+
+
 def mac_gui_only(fn):
     """A test that drives real apps (Apple events, windows): it runs only in the Mac's GUI session, which
     `./mac_dev.sh gui` provides (SQ_GUI=1). Over plain SSH macOS would block it on a permission prompt."""
@@ -42,6 +48,9 @@ def run_tests(namespace: dict, argv: list, label: str) -> int:
     for name, fn in tests:
         if getattr(fn, "mac_only", False) and sys.platform != "darwin":
             print(f"skip {name} (Mac only)", flush=True)
+            continue
+        if getattr(fn, "windows_only", False) and sys.platform != "win32":
+            print(f"skip {name} (Windows only)", flush=True)
             continue
         if getattr(fn, "mac_gui_only", False) and os.environ.get("SQ_GUI") != "1":
             print(f"skip {name} (Mac GUI session only: ./mac_dev.sh gui)", flush=True)

@@ -22,6 +22,7 @@ MAX_BYTES = 20 * 1024 * 1024
 BLOCKED_LINE = "Not shown now: the output is the main screen. Choose another Output screen in the main window."
 _KINDS = {"png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8\xff"}
 _META = "background.json"
+TITLE = "SlideQueue — Background"         # the window's name: macOS finds it by this (never seen, no frame)
 
 
 class HoldingError(Exception):
@@ -106,15 +107,27 @@ def page_status(info: Optional[dict], can_show: bool) -> tuple:
     return ("set" if can_show else "blocked", info.get("name") or "")
 
 
+def _lift(title: str) -> bool:
+    """A Mac shows its menu bar on every screen and a plain window sits under it: the name of the program in
+    front ("Chrome File Edit ...") stayed above the background. Just above the bar, in this Space only; a
+    deck still opens above it (the PDF slides are far higher, Chrome's full screen is a Space of its own).
+    Nothing to do on Windows."""
+    import mac_window
+    return mac_window.raise_above_menu_bar(title, mac_window.ABOVE_MENU_BAR, every_space=False)
+
+
 class HoldingScreen:
     """The background window. `rect()` gives the output monitor as (x, y, width, height), or None when
     there is no separate output screen (then it never shows, so it can't cover the operator's screen).
-    update() is called with the live state on every state change (main thread)."""
+    update() is called with the live state on every state change (main thread). `lift(title)` puts the
+    window above the Mac's menu bar, each time it shows."""
 
-    def __init__(self, root, rect: Callable[[], Optional[tuple]], store: HoldingStore):
+    def __init__(self, root, rect: Callable[[], Optional[tuple]], store: HoldingStore,
+                 lift: Callable[[str], bool] = _lift):
         self._root = root
         self._rect = rect
         self._store = store
+        self._lift = lift
         self._win = None
         self._label = None
         self._photo = None
@@ -152,6 +165,7 @@ class HoldingScreen:
         if self._win is None or not self._win.winfo_exists():
             self._win = tk.Toplevel(self._root)
             self._win.withdraw()
+            self._win.title(TITLE)
             self._win.overrideredirect(True)              # no frame, no taskbar button
             self._win.configure(bg="black")
             self._label = tk.Label(self._win, bd=0, highlightthickness=0, bg="black")
@@ -167,6 +181,11 @@ class HoldingScreen:
         self._win.geometry(f"{w}x{h}+{x}+{y}")
         if self._win.state() == "withdrawn":
             self._win.deiconify()                           # not topmost: a deck opens above it
+            try:
+                self._win.update_idletasks()
+                self._lift(TITLE)
+            except Exception as exc:                        # noqa: BLE001  — the background stays either way
+                print(f"[holding] not lifted: {exc}")
 
     def _hide(self) -> None:
         if self._win is not None and self._win.winfo_exists() and self._win.state() != "withdrawn":

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 import time
 from fractions import Fraction
@@ -45,6 +46,11 @@ _MAX_W, _MAX_H = 1920, 1080          # cap NDI output at 1080p — 4K60 NDI star
 _RETRY_S = 2.0
 
 LogFn = Optional[Callable[[str, str], None]]  # (message, level)
+
+# 1.16.0: on a Mac the screen is read and sent by ndi_mac.py (ScreenCaptureKit and NDI's libndi.dylib). This
+# file keeps what is common: the two sources, which screens they are, the following of Display Setup. The
+# Windows capture below is untouched.
+MAC = sys.platform == "darwin"
 
 
 # ======================================================================
@@ -124,6 +130,9 @@ def probe(runtime: Optional[str], add_dir: Callable[[str], None] = _add_dll_dir,
 
 
 def _check() -> tuple[bool, str]:
+    if MAC:
+        import ndi_mac
+        return ndi_mac.check()
     try:
         import dxcam            # noqa: F401
         import numpy            # noqa: F401
@@ -153,14 +162,43 @@ def available(check: Optional[Callable[[], tuple]] = None,
     return bool(ok), err
 
 
+def runtime_texts() -> dict:
+    """What the NDI page of Settings says about the runtime on this computer: {"missing", "note", "url"}."""
+    if MAC:
+        import ndi_mac
+        return {"missing": ndi_mac.NO_RUNTIME_LINE, "note": ndi_mac.RUNTIME_NOTE, "url": ndi_mac.RUNTIME_URL}
+    return {"missing": NO_RUNTIME_LINE, "note": RUNTIME_NOTE, "url": RUNTIME_URL}
+
+
 def unavailable_text(error: str) -> str:
     """The message for "NDI cannot start": a full sentence when the runtime is not installed."""
     if error == NO_RUNTIME:
-        return NO_RUNTIME_LINE.format(url=RUNTIME_URL)
+        texts = runtime_texts()
+        return texts["missing"].format(url=texts["url"])
     return f"NDI unavailable: {error}"
 
 
+def _mac_permission() -> Optional[str]:
+    """A Mac sends a screen only with Screen Recording. None when SlideQueue has it. Otherwise macOS is asked
+    (it shows its own message the first time, and lists SlideQueue in System Settings) and the sentence that
+    says where to allow it comes back. Called when NDI is switched on, never before."""
+    import ndi_mac
+    if ndi_mac.screen_recording_allowed():
+        return None
+    ndi_mac.ask_screen_recording()
+    return ndi_mac.NEEDS_SCREEN_RECORDING
+
+
+def _sender_class():
+    if MAC:
+        import ndi_mac
+        return ndi_mac.VideoSender
+    return _VideoSender
+
+
 def audio_available() -> bool:
+    if MAC:
+        return True              # ScreenCaptureKit delivers the system audio with the picture
     try:
         import pyaudiowpatch     # noqa: F401
         return True
@@ -174,7 +212,11 @@ def list_monitors() -> list[dict]:
     Returns [{key, label, device_idx, output_idx, width, height, primary, device_num, x, y}], where
     `key` ("d:o") is what capture reopens. device_num is Windows' own number of the screen (DISPLAYn,
     the one monitors.py and PowerPoint use) and x, y its place on the desktop; None when they can't be read.
+    On a Mac: ndi_mac.list_monitors (key is macOS's number of the screen, matched by place and size).
     """
+    if MAC:
+        import ndi_mac
+        return ndi_mac.list_monitors()
     try:
         import dxcam
         info = dxcam.output_info()
@@ -603,10 +645,11 @@ class NDIOutput:
         self._avail_error = err
         aud = _monitor_from_key(audience_key) if ok else None
         pre = _monitor_from_key(presenter_key) if ok else None
+        sender = _sender_class()
         if ok and aud is not None:
-            self._audience = _VideoSender(AUDIENCE_NAME, aud, with_audio=True, log=log)
+            self._audience = sender(AUDIENCE_NAME, aud, with_audio=True, log=log)
         if ok and pre is not None:
-            self._presenter = _VideoSender(PRESENTER_NAME, pre, with_audio=False, log=log)
+            self._presenter = sender(PRESENTER_NAME, pre, with_audio=False, log=log)
         self._audience_missing = ok and aud is None and bool(audience_key)
         self._presenter_missing = ok and pre is None and bool(presenter_key)
 
@@ -615,6 +658,10 @@ class NDIOutput:
             return {"ok": False, "error": unavailable_text(self._avail_error)}
         if self._audience is None and self._presenter is None:
             return {"ok": False, "error": "pick at least one monitor to capture"}
+        if MAC:
+            needs = _mac_permission()
+            if needs:
+                return {"ok": False, "error": needs}
         if self._audience is not None:
             self._audience.start()
         if self._presenter is not None:
@@ -673,6 +720,8 @@ class Follower:
         self.out = None
         self.keys: Optional[dict] = None
         self.wanted = False
+        self._log = log
+        self._said = ""                           # the refusal already in the log (Mac)
 
     def start(self, screens: list, choice: dict, presenter_too: bool) -> dict:
         self._end()
@@ -702,8 +751,15 @@ class Follower:
         res = out.start()
         if not res.get("ok"):
             self.keys = None                      # tried again at the next follow()
+            # A Mac that has not given Screen Recording refuses here. With NDI left on, that happens as
+            # SlideQueue starts, with no window to show it: it goes to the log, once.
+            error = str(res.get("error") or "")
+            if MAC and self._log and error and error != self._said:
+                self._said = error
+                self._log(error, "error")
             return res
         self.out = out
+        self._said = ""
         return {"ok": True}
 
     def _end(self) -> None:

@@ -36,6 +36,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import socket
 import time
 import unicodedata
@@ -76,6 +77,10 @@ def make_tree() -> str:
         f.write(b"h")
     if os.name == "nt":
         ctypes.windll.kernel32.SetFileAttributesW(hidden, 0x2)   # FILE_ATTRIBUTE_HIDDEN
+    elif sys.platform == "darwin":
+        os.chflags(hidden, 0x8000)                               # UF_HIDDEN: hidden in Finder
+    else:
+        os.remove(hidden)
     return root
 
 
@@ -263,6 +268,84 @@ def test_list_drives_maps_the_kinds():
         {"root": "F:\\", "label": "share", "kind": "network", "free": 1, "total": 2},
         {"root": "R:\\", "label": "", "kind": "fixed", "free": 3, "total": 4},
     ], got                                              # D and G have no media; Z has no root
+
+
+class FakeVolumes:
+    """What drives.py asks of a Mac: the names in /Volumes, where each really is, how it is mounted, its space."""
+
+    def __init__(self, vols):
+        self.vols = vols                                # {name: (real path, how it is mounted, free, total)}
+
+    def names(self):
+        return list(self.vols)
+
+    def real(self, path):
+        return self.vols[os.path.basename(path.rstrip("/"))][0]
+
+    def mounts(self):
+        return {v[0]: v[1] for v in self.vols.values()}
+
+    def space(self, path):
+        for real, _fs, free, total in self.vols.values():
+            if real.rstrip("/") == path.rstrip("/") or (real == "/" and path == "/"):
+                if total is None:
+                    raise OSError("not ready")
+                return free, total
+        raise OSError("no such volume")
+
+
+def test_a_macs_drives_are_its_volumes():
+    """1.16.0: OnQue Room Control's "import from a drive" on a Mac. A stick or a share is under /Volumes; the
+    startup disk is listed there under its name and is the folder "/"."""
+    v = FakeVolumes({"SPEAKER": ("/Volumes/SPEAKER", "msdos, local, nodev, nosuid, noowners", 7, 16),
+                     "Macintosh HD": ("/", "apfs, sealed, local, read-only, journaled", 50, 500),
+                     "show": ("/Volumes/show", "smbfs, nodev, nosuid, mounted by me", 1, 2),
+                     "Media": ("/Volumes/Media", "apfs, local, nodev, nosuid, journaled", 3, 4),
+                     "DVD": ("/Volumes/DVD", "cd9660, local, nodev, nosuid, read-only", 0, 9),
+                     "Stick2": ("/Volumes/Stick2", "exfat, local, nodev, nosuid, noowners", 5, 6),
+                     "Recovery": ("/Volumes/Recovery", "apfs, local, journaled, nobrowse", 1, 2),
+                     ".timemachine": ("/Volumes/.timemachine", "apfs, local", 1, 1),
+                     "Gone": ("/Volumes/Gone", "msdos, local", 0, None)})
+    got = drives.list_drives(platform="darwin", volumes=v)
+    assert got == [
+        {"root": "/", "label": "Macintosh HD", "kind": "fixed", "free": 50, "total": 500},
+        {"root": "/Volumes/DVD/", "label": "DVD", "kind": "cdrom", "free": 0, "total": 9},
+        {"root": "/Volumes/Media/", "label": "Media", "kind": "fixed", "free": 3, "total": 4},
+        {"root": "/Volumes/show/", "label": "show", "kind": "network", "free": 1, "total": 2},
+        {"root": "/Volumes/SPEAKER/", "label": "SPEAKER", "kind": "removable", "free": 7, "total": 16},
+        {"root": "/Volumes/Stick2/", "label": "Stick2", "kind": "removable", "free": 5, "total": 6},
+    ], got                  # left out: the hidden one, the one that is not ready, and what Finder does not show
+    # a Mac whose /Volumes cannot be read still offers its startup disk
+    class Broken(FakeVolumes):
+        def names(self):
+            raise OSError("no /Volumes")
+    assert drives.list_drives(platform="darwin", volumes=Broken({})) == [
+        {"root": "/", "label": "", "kind": "fixed", "free": 0, "total": 0}]
+
+
+def test_a_macs_hidden_files_are_not_listed():
+    class Entry:
+        def __init__(self, name, flags=0):
+            self.name, self._flags = name, flags
+
+        def stat(self, follow_symlinks=True):
+            return type("S", (), {"st_flags": self._flags})()
+    assert drives.hidden(Entry("Library", 0x8000))          # UF_HIDDEN: what Finder does not show
+    assert drives.hidden(Entry(".DS_Store"))
+    assert not drives.hidden(Entry("Talk.pptx")) and not drives.hidden(Entry("Decks", 0x0040))
+
+
+def test_list_drives_on_this_mac():
+    if sys.platform != "darwin":
+        return                                              # the real volumes of a real Mac
+    got = drives.list_drives()
+    assert got and got[0]["root"] == "/" and got[0]["kind"] == "fixed" and got[0]["total"] > 0, got
+    assert got[0]["label"], got                             # the startup disk's own name
+    assert "Recovery" not in [d["label"] for d in got], got  # macOS's own volumes are not offered
+    for d in got:
+        assert d["kind"] in ("fixed", "removable", "network", "cdrom") and os.path.isdir(d["root"]), d
+    seen = drives.browse("/")
+    assert seen["error"] is None and "Users" in seen["folders"] and "Volumes" not in seen["folders"], seen
 
 
 def test_list_drives_on_this_pc():
@@ -758,6 +841,51 @@ def test_copy_in_onto_an_existing_name_asks_first():
         assert open(os.path.join(day, DAY1[2]), "rb").read() == b"the speaker's newer panel"
         assert sorted(os.listdir(day)) == sorted(DAY1)
     finally:
+        side.close()
+        shutil.rmtree(day, ignore_errors=True)
+        shutil.rmtree(usb, ignore_errors=True)
+
+
+def test_copy_in_waits_out_a_file_that_is_being_read_for_a_moment():
+    """1.16.0: SlideQueue reads a deck that has just arrived to take its fingerprint, and Windows refuses to
+    replace a file while it is open. A copy-in over that name landed in that moment now and then and failed
+    with "in use: clear the screen first". It now waits the moment out."""
+    day, usb = make_day(*DAY1), tempfile.mkdtemp(prefix="sq_usb_")
+    write(usb, DAY1[2], b"the speaker's newer panel")
+    side = Side(folder=day)
+    held = open(os.path.join(day, DAY1[2]), "rb")                # as the fingerprint does
+    try:
+        wait(lambda: queue_names(side) == list(DAY1), "day 1 queued")
+        threading.Timer(1.0, held.close).start()
+        st, res = post(side.port, "/folder/import", {"path": os.path.join(usb, DAY1[2]), "overwrite": True})
+        assert st == 200 and res["ok"], (st, res)
+        e = wait(lambda: import_done(side, res["id"]), "the copy finishes")
+        assert e["state"] == "done", e
+        assert open(os.path.join(day, DAY1[2]), "rb").read() == b"the speaker's newer panel"
+    finally:
+        held.close()
+        side.close()
+        shutil.rmtree(day, ignore_errors=True)
+        shutil.rmtree(usb, ignore_errors=True)
+
+
+def test_copy_in_onto_a_file_that_stays_open_is_in_use():
+    if os.name != "nt":
+        return                                                   # only Windows refuses to replace an open file
+    day, usb = make_day(*DAY1), tempfile.mkdtemp(prefix="sq_usb_")
+    write(usb, DAY1[2], b"the speaker's newer panel")
+    side = Side(folder=day)
+    held = open(os.path.join(day, DAY1[2]), "rb")                # PowerPoint has it open by hand
+    try:
+        wait(lambda: queue_names(side) == list(DAY1), "day 1 queued")
+        st, res = post(side.port, "/folder/import", {"path": os.path.join(usb, DAY1[2]), "overwrite": True})
+        assert st == 200 and res["ok"], (st, res)
+        e = wait(lambda: import_done(side, res["id"]), "the copy gives up", timeout=15)
+        assert e["state"] == "failed" and e["error"] == "in use: clear the screen first", e
+        held.close()
+        assert sorted(os.listdir(day)) == sorted(DAY1), os.listdir(day)       # nothing left behind
+    finally:
+        held.close()
         side.close()
         shutil.rmtree(day, ignore_errors=True)
         shutil.rmtree(usb, ignore_errors=True)

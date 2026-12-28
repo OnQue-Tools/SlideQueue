@@ -161,6 +161,8 @@ class Driver:
         self.windows = {"main": Window()}
         self.current_window_handle = "main"
         self.current_url, self.in_frame, self.keys, self.shown, self.scripts = "", False, [], [], []
+        self.ran = []                       # (window, "frame" or "page", script) of every script
+        self.later = []                     # (window, script) set for every page that window loads from now on
         self.filled, self.title, self.alive = False, "A deck", True
         self.covered = self.page_seen = False
         self.deck = None                    # a deck made with Claude's Slides, while one is open
@@ -212,6 +214,9 @@ class Driver:
         if cmd == "Network.getAllCookies":
             return {"cookies": []}
         w = self.windows[self.current_window_handle]
+        if cmd == "Page.addScriptToEvaluateOnNewDocument":
+            self.later.append((self.current_window_handle, args["source"]))
+            return {"identifier": str(len(self.later))}
         if cmd == "Browser.getWindowForTarget":
             return {"windowId": self.current_window_handle, "bounds": {"windowState": w.state}}
         assert cmd == "Browser.setWindowBounds", cmd
@@ -246,6 +251,7 @@ class Driver:
 
     def execute_script(self, script, *args):
         self.scripts.append((script, args))
+        self.ran.append((self.current_window_handle, "frame" if self.in_frame else "page", script))
         if self.in_frame:
             answer = self.deck.run(script) if self.deck else "other"
             self._note()
@@ -506,6 +512,39 @@ def esc(pid):
     app.SlideQueueApp._on_escape(me) if hasattr(app.SlideQueueApp, "_on_escape") else None
     return did
 
+
+# ── the arrow keys themselves: right is next in every language (1.16.0 build 11) ─────────────────────────────
+# Left and Right in Google Slides were still wrong on Windows (2026-12-27). SlideQueue's own Next is
+# Page Down (11a), but an arrow pressed with the show in front goes straight to Google's page, and in a
+# right-to-left page (Hebrew) Google takes Right as back. Measured on Google's page: a script in the page
+# turns the two arrows into Page Down / Up, in the slideshow and in the notes window.
+
+def arrows(d):
+    return [(win, where) for win, where, script in d.ran if script == web_decks._ARROWS]
+
+
+d = show(G + "/edit")
+check("19a. Google: right is next in the slideshow page", arrows(d) == [("main", "page")], repr(arrows(d)))
+d = show(G + "/edit", presenter=True)
+check("19c. ... and in Google's notes window", arrows(d) == [("main", "page"), ("notes", "page")], repr(arrows(d)))
+check("19d. ... the deck's own window is the current one afterwards", d.current_window_handle == "main")
+# Google's notes window is an empty page when it opens and loads its own a moment later (measured): what was
+# set in the empty page is gone then, so the script is also set for every page each window loads from now on.
+check("19h. ... and for the page each window loads next", d.later == [("main", web_decks._ARROWS_LATER), ("notes", web_decks._ARROWS_LATER)],
+      repr([w for w, _s in d.later]))
+before = Driver.last
+player._open_url(G + "/edit")
+check("19i. the next deck in the same browser: the deck's window is not set a second time",
+      Driver.last is before and [w for w, _s in before.later].count("main") == 1, repr([w for w, _s in before.later]))
+d = show("https://www.canva.com/design/DAF/abc/view")
+check("19e. Canva: its keys are left alone", arrows(d) == [], repr(arrows(d)))
+d = show("https://claude.ai/public/artifacts/0e6f8a51")
+check("19f. Claude: its keys are left alone", arrows(d) == [], repr(arrows(d)))
+real = web_decks.right_is_next
+web_decks.right_is_next = lambda driver: (_ for _ in ()).throw(RuntimeError("the page refused the script"))
+d = show(G + "/edit")
+check("19g. a page that refuses the script: the deck is on the output all the same", full(d) and said() == "open_done", said())
+web_decks.right_is_next = real
 
 d = show(G + "/edit")
 d.browser_pid = 4242

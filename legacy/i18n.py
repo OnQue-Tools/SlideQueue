@@ -158,6 +158,23 @@ HE = {
     "Buttons and clicker also go to {n} ticked machines": "הכפתורים והקליקר נשלחים גם ל-{n} המחשבים המסומנים",
     "Buttons and clicker also go to 1 ticked machine": "הכפתורים והקליקר נשלחים גם למחשב המסומן",
     "Buttons and clicker also go to the ticked machines": "הכפתורים והקליקר נשלחים גם למחשבים המסומנים",
+    "Work alone": "לעבוד לבד",
+    "Other machines can't control this one, and it doesn't control them. For a main and a backup "
+    "that must each be able to carry the show. Its own window, clicker, web remote and Companion "
+    "go on working.":
+        "מחשבים אחרים לא שולטים במחשב הזה, והוא לא שולט בהם.\n"
+        "למחשב ראשי ולגיבוי, שכל אחד מהם צריך להריץ את המופע לבד.\n"
+        "החלון, הקליקר, השלט הרחוק ו-Companion של המחשב הזה ממשיכים לעבוד.",
+    "WORKS ALONE": "עובד לבד",
+    "works alone": "עובד לבד",
+    "Other machines can't control this one, and it doesn't control them":
+        "מחשבים אחרים לא שולטים במחשב הזה, והוא לא שולט בהם",
+    "This machine works alone: nothing is sent to other machines":
+        "המחשב הזה עובד לבד: שום דבר לא נשלח למחשבים אחרים",
+    "this machine works alone: nothing is sent to other machines":
+        "המחשב הזה עובד לבד: שום דבר לא נשלח למחשבים אחרים",
+    "this machine works alone: it takes no commands from other machines":
+        "המחשב הזה עובד לבד: הוא לא מקבל פקודות ממחשבים אחרים",
     "Open": "פתח",
     "Disarm": "הורד מהמסך",
     "Save view": "שמור תצוגה",
@@ -211,9 +228,20 @@ HE = {
     "This PC only": "המחשב הזה בלבד",
     "Any device on the network": "כל מכשיר ברשת",
     "Version {version}": "גרסה {version}",
+    "Version {version}, build {build}": "גרסה {version}, בנייה {build}",
     "The presentation playlist for live events.": "רשימת המצגות לאירועים חיים.",
     "© {year} {publisher}": "© {year} {publisher}",
     "Licence": "רישיון",
+    "Request a feature or report a problem": "לבקש תכונה או לדווח על בעיה",
+    "Not working yet: macOS has not allowed SlideQueue to hear keys in other programs. "
+    "Allow it in System Settings › Privacy & Security › Accessibility. "
+    "No restart is needed.":
+        "עדיין לא פעיל: macOS לא אישר ל־SlideQueue לקלוט מקשים בתוכנות אחרות.\n"
+        "יש לאשר ב־System Settings › Privacy & Security › Accessibility.\n"
+        "אין צורך בהפעלה מחדש.",
+    "Free to use. If it saved your show, help me build the next one.":
+        "חינם לשימוש. אם זה הציל לך את המופע, אפשר לעזור לי לבנות את הכלי הבא.",
+    "Support these tools": "לתמוך בכלים האלה",
     "Open-source notices": "רכיבי קוד פתוח",
     "New PowerPoint and PDF files in this folder join the queue once they have finished copying. Replacing a "
     "file that is in the queue offers a reload; deleting it marks the deck as missing. SlideQueue never removes "
@@ -368,6 +396,7 @@ HE = {
     "Choose a folder of its own, not your everyday Chrome profile.":
         "בחרו תיקייה נפרדת, לא את פרופיל Chrome הרגיל שלכם.",
     "Google Chrome isn't installed on this PC.": "Google Chrome לא מותקן במחשב הזה.",
+    "Google Chrome isn't installed on this Mac.": "Google Chrome לא מותקן ב־Mac הזה.",
     "Signed in to Google.": "מחובר ל-Google.",
     "Not signed in to Google yet. Press the button to try again.":
         "עדיין לא מחובר ל-Google.\nלחצו על הכפתור כדי לנסות שוב.",
@@ -434,8 +463,128 @@ HE = {
         "SlideQueue נשאר במגש המערכת: סגירת החלון מסתירה אותו שם, והשלט הרחוק ממשיך לעבוד.\n"
         "לחיצה ימנית על הסמל במגש פותחת את השלט, מציגה את החלון או יוצאת.",
     # macOS (1.16.0)
-    "PowerPoint always uses presenter view on a Mac": "ב-Mac, PowerPoint מציג תמיד בתצוגת מציג",
     "PLAYBACK ON THIS MAC": "הצגה ב-Mac הזה",
+    # NDI on a Mac (ndi_mac.py)
+    "NDI output needs the free NDI runtime, which is not on this Mac. Install NDI Tools for Mac, "
+    "or the runtime alone from {url}, then open Settings again.":
+        "יציאת NDI צריכה את רכיב ההרצה החינמי של NDI, והוא לא נמצא ב-Mac הזה.\n"
+        "התקינו את NDI Tools ל-Mac, או רק את רכיב ההרצה מהכתובת {url},\n"
+        "ואז פתחו שוב את ההגדרות.",
+    "SlideQueue does not include NDI. It uses the NDI runtime on this Mac: NDI Tools has it, "
+    "and NDI also offers the runtime alone. Both are free.":
+        "SlideQueue לא כולל את NDI. הוא משתמש ברכיב ההרצה של NDI שנמצא ב-Mac הזה:\n"
+        "הוא מגיע עם NDI Tools, ו-NDI מציעה גם את רכיב ההרצה לבד. שניהם בחינם.",
+    "NDI output needs Screen Recording: System Settings → Privacy & Security → "
+    "Screen & System Audio Recording. Allow SlideQueue there, then quit SlideQueue and "
+    "open it again.":
+        "יציאת NDI צריכה הרשאת הקלטת מסך:\n"
+        "System Settings → Privacy & Security → Screen & System Audio Recording\n"
+        "אשרו שם את SlideQueue, ואז צאו מ-SlideQueue ופתחו אותו שוב.",
+    "macOS asks again about once a month whether SlideQueue may go on recording the screen. "
+    "Start SlideQueue with NDI on before the show, and answer it then.":
+        "macOS שואל שוב בערך פעם בחודש אם SlideQueue רשאי להמשיך להקליט את המסך.\n"
+        "הפעילו את SlideQueue עם NDI לפני המופע, וענו אז.",
+    "Screen Recording: allowed": "הקלטת מסך: מאושר",
+    "Screen Recording settings": "הגדרות הקלטת מסך",
+    "Screen Recording: not allowed yet. macOS asks when NDI is switched on.":
+        "הקלטת מסך: עדיין לא מאושר. macOS שואל כשמפעילים את NDI.",
+    "Sends the screen the presentations play on as the NDI source “SlideQueue Audience”, with the system audio. "
+    "It follows Display Setup: change the output screen there and NDI goes with it. NDI adds this Mac’s name "
+    "automatically. Sending never interrupts playback; if the screen drops out, the NDI mark in the main window "
+    "turns red and SlideQueue tries again. Receive it in NDI Video Monitor or OBS on the same network.":
+        "משדר את המסך שעליו מוצגות המצגות כמקור NDI:\n"
+        "“SlideQueue Audience”, עם צליל המחשב.\n"
+        "הוא עוקב אחרי הגדרות התצוגה: מחליפים שם את מסך היציאה, ו-NDI עובר איתו.\n"
+        "NDI מוסיף את שם ה-Mac לבד. השידור לא מפריע להצגה;\n"
+        "אם המסך מתנתק, סימן ה-NDI בחלון הראשי נהיה אדום ו-SlideQueue מנסה שוב.\n"
+        "קולטים אותו ב-NDI Video Monitor או ב-OBS באותה רשת.",
+    # Settings › Permissions on a Mac (mac_permissions.py)
+    "Permissions": "הרשאות",
+    "macOS asks before a program may do certain things. These are the permissions SlideQueue uses on a Mac, "
+    "what each one gives it, and what does not work without it. Everything else keeps working.":
+        "macOS שואל לפני שתוכנה רשאית לעשות דברים מסוימים.\n"
+        "אלה ההרשאות ש-SlideQueue משתמש בהן ב-Mac, מה כל אחת נותנת לו, ומה לא עובד בלעדיה.\n"
+        "כל השאר ממשיך לעבוד.",
+    "SlideQueue uses it for: {what}": "SlideQueue משתמש בה בשביל: {what}",
+    "Without it: {what}": "בלעדיה: {what}",
+    "Open in System Settings": "פתיחה ב-System Settings",
+    "macOS permissions": "הרשאות macOS",
+    "With the decks in the queue and the settings as they are, SlideQueue needs these permissions on this "
+    "Mac. Better now than in the middle of a show.":
+        "עם המצגות שבתור וההגדרות כפי שהן, SlideQueue צריך את ההרשאות האלה ב-Mac הזה.\n"
+        "עדיף עכשיו מאשר באמצע מופע.",
+    "Ask macOS": "לבקש מ-macOS",
+    "Later": "אחר כך",
+    "Don't ask again": "לא לשאול שוב",
+    "macOS has no pop-up of its own for Full Disk Access. The button opens its page in System "
+    "Settings: switch SlideQueue on in the list there. macOS may then say that SlideQueue has to be "
+    "quit and opened again; do that before the show, quitting closes the deck that is playing.":
+        "ל-macOS אין חלון משלו עבור Full Disk Access.\n"
+        "הכפתור פותח את העמוד שלה ב-System Settings: הפעילו שם את SlideQueue ברשימה.\n"
+        "ייתכן ש-macOS יאמר שצריך לצאת מ-SlideQueue ולפתוח אותו שוב;\n"
+        "עשו זאת לפני המופע, יציאה סוגרת את המצגת שמוצגת.",
+    "macOS gives Screen & System Audio Recording and Full Disk Access to a program as it starts: "
+    "after allowing one of them, quit SlideQueue and open it again.":
+        "macOS נותן את Screen & System Audio Recording ואת Full Disk Access\n"
+        "לתוכנה כשהיא נפתחת:\n"
+        "אחרי שמאשרים אחת מהן, צאו מ-SlideQueue ופתחו אותו שוב.",
+    "Allowed": "מאושר",
+    "Not allowed": "לא מאושר",
+    "macOS asks the first time it is needed": "macOS שואל בפעם הראשונה שצריך אותה",
+    "Lets SlideQueue give commands to another program. macOS asks once for each program: Keynote, "
+    "PowerPoint and System Events.":
+        "מאפשרת ל-SlideQueue לתת פקודות לתוכנה אחרת.\n"
+        "macOS שואל פעם אחת לכל תוכנה: Keynote, PowerPoint ו-System Events.",
+    "Opening a deck in Keynote or PowerPoint, starting its show, moving the slide and closing it.":
+        "פתיחת מצגת ב-Keynote או ב-PowerPoint, התחלת ההצגה, מעבר בין שקפים וסגירה.",
+    "Keynote and PowerPoint decks do not play. PDFs, Google Slides and web decks do.":
+        "מצגות Keynote ו-PowerPoint לא מוצגות. קובצי PDF, Google Slides ומצגות רשת כן.",
+    "Lets SlideQueue hear the keys pressed in other programs, press keys in them, and read and move "
+    "their windows.":
+        "מאפשרת ל-SlideQueue לשמוע מקשים שנלחצים בתוכנות אחרות, ללחוץ בהן על מקשים,\n"
+        "ולקרוא ולהזיז את החלונות שלהן.",
+    "The clicker and the keyboard shortcuts while another program is in front; PowerPoint's Presenter "
+    "View (starting it, swapping the screens, Save view); putting a show on the screen chosen in Display "
+    "Setup.":
+        "הקליקר וקיצורי המקלדת כשתוכנה אחרת נמצאת בחזית;\n"
+        "תצוגת המציג של PowerPoint (הפעלה, החלפת מסכים, שמירת תצוגה);\n"
+        "העברת ההצגה למסך שנבחר בהגדרת המסכים.",
+    "The clicker and the shortcuts work only while SlideQueue's window is in front, PowerPoint does "
+    "not start with Presenter View, and a show may stay on the wrong screen. The buttons in the "
+    "window and the web remote still move the slides.":
+        "הקליקר והקיצורים עובדים רק כשהחלון של SlideQueue בחזית,\n"
+        "PowerPoint לא נפתח עם תצוגת המציג, וההצגה עלולה להישאר במסך הלא נכון.\n"
+        "הכפתורים בחלון והשלט הרחוק עדיין מעבירים שקפים.",
+    "Lets SlideQueue read the files other programs keep for themselves, anywhere on this Mac. It is "
+    "the widest of these permissions. SlideQueue uses it for Keynote's settings only.":
+        "מאפשרת ל-SlideQueue לקרוא קבצים שתוכנות אחרות שומרות לעצמן, בכל מקום ב-Mac הזה.\n"
+        "זו ההרשאה הרחבה ביותר כאן. SlideQueue משתמש בה רק בשביל ההגדרות של Keynote.",
+    "Keynote keeps its settings where macOS lets no other program in. SlideQueue sets two of them: the "
+    "screens Keynote plays on, and the layout of its presenter display (Save view).":
+        "Keynote שומר את ההגדרות שלו במקום ש-macOS לא נותן לתוכנות אחרות להיכנס אליו.\n"
+        "SlideQueue קובע שתיים מהן: המסכים ש-Keynote מציג בהם,\n"
+        "ומבנה תצוגת המציג שלו (שמירת תצוגה).",
+    "Keynote plays on the screens chosen in Keynote itself, and Save view does not work for Keynote. "
+    "Everything else works.":
+        "Keynote מציג במסכים שנבחרו ב-Keynote עצמו, ושמירת תצוגה לא עובדת ל-Keynote.\n"
+        "כל השאר עובד.",
+    "Lets SlideQueue read what is shown on the screens and the sound this Mac plays.":
+        "מאפשרת ל-SlideQueue לקרוא את מה שמוצג במסכים ואת הצליל שה-Mac משמיע.",
+    "NDI output: the output screen, and the presenter screen when asked for, are sent as NDI sources "
+    "with the system audio. Nothing is recorded or kept.":
+        "יציאת NDI: מסך היציאה, ומסך המציג אם ביקשו, נשלחים כמקורות NDI עם צליל המחשב.\n"
+        "שום דבר לא מוקלט ולא נשמר.",
+    "NDI output does not work. Everything else works.": "יציאת NDI לא עובדת. כל השאר עובד.",
+    "Lets SlideQueue find and talk to other devices on the network this Mac is on.":
+        "מאפשרת ל-SlideQueue למצוא מכשירים אחרים ברשת של ה-Mac הזה ולתקשר איתם.",
+    "Finding and controlling the other SlideQueues (Machines), OnQue Room Control, and NDI sources "
+    "being found by receivers on other computers.":
+        "מציאת ה-SlideQueue האחרים ושליטה בהם (מחשבים), OnQue Room Control,\n"
+        "ומציאת מקורות ה-NDI על ידי מקלטים במחשבים אחרים.",
+    "The other SlideQueues and Room Control are not reached from this Mac, and NDI sources may not "
+    "show up on other computers. Playing decks on this Mac works.":
+        "אין קשר מה-Mac הזה ל-SlideQueue האחרים ול-Room Control,\n"
+        "ומקורות NDI עלולים לא להופיע במחשבים אחרים. הצגת מצגות ב-Mac הזה עובדת.",
     "Play PowerPoint files with": "הצגת קובצי PowerPoint באמצעות",
     "Keynote files always play in Keynote. PowerPoint picks its own screens: for exact screens "
     "with PowerPoint files, choose Keynote here, or make the presenter screen the main screen "

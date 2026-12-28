@@ -59,6 +59,11 @@ COMMAND_PATHS = (
     "/slide/next", "/slide/prev", "/slide/goto",
 )
 
+# Working alone (1.16.0): this machine takes no command from another SlideQueue (remote_server refuses them)
+# and sends none. The main and the backup of a show must each be able to carry it on their own: a main that is
+# half alive must not drive the backup that took over.
+ALONE_NOT_SENT = "this machine works alone: nothing is sent to other machines"
+
 
 def _addr_key(host: str, port: int) -> str:
     return "a" + hashlib.sha1(f"{host.lower()}:{int(port)}".encode()).hexdigest()[:10]
@@ -125,6 +130,7 @@ class Peer:
             "busy": bool(st.get("busy")),
             "queue_len": len(queue),
             "active_index": ai if live else -1,
+            "alone": bool(st.get("alone")),      # it works alone: it will refuse what this PC sends it
         }
 
 
@@ -142,7 +148,11 @@ class Fleet:
         own_room_control: Callable[[], bool] = lambda: False,
         version: str = "",
         own_room: Callable[[], str] = lambda: "",
+        alone: Callable[[], bool] = lambda: False,
+        on_online: Callable[[str], None] = lambda _mid: None,
     ) -> None:
+        self._alone = alone                     # → this PC works alone: no command leaves it
+        self._on_online = on_online             # a machine's stream came up (its mid); on that stream's thread
         self._identity = identity               # → {"id", "name"} of this PC
         self._own_port = own_port               # → this PC's remote port when reachable on the LAN, else None
         self._own_auth = own_auth
@@ -443,10 +453,16 @@ class Fleet:
 
     def _set_status(self, p: Peer, status: str, *, online: bool) -> None:
         if p.status != status or p.online != online:
+            came = online and not p.online
             p.status, p.online = status, online
             if online:
                 p.last_seen = time.time()
             self._notify()
+            if came:
+                try:
+                    self._on_online(p.key)       # 1.16.0: it gets the saved views (view_sync.ViewSync.joined)
+                except Exception as exc:         # noqa: BLE001
+                    print(f"[fleet] on_online failed: {exc}")
 
     def _on_event(self, p: Peer, raw: bytes) -> None:
         try:
@@ -527,6 +543,8 @@ class Fleet:
             return {"ok": False, "error": "unknown machine"}
         if path not in COMMAND_PATHS:
             return {"ok": False, "error": f"not a command: {path}"}
+        if self._alone():
+            return {"ok": False, "error": ALONE_NOT_SENT}
         try:
             conn = http.client.HTTPConnection(p.host, p.port, timeout=CMD_TIMEOUT_S)
             try:
@@ -539,6 +557,36 @@ class Fleet:
                 conn.close()
             if resp.status == 401:
                 return {"ok": False, "error": "needs token"}
+            res = json.loads(raw.decode("utf-8")) if raw else {}
+            return res if isinstance(res, dict) else {"ok": False, "error": "bad response"}
+        except Exception as exc:                 # noqa: BLE001
+            return {"ok": False, "error": f"not reachable ({type(exc).__name__})"}
+
+    def name_of(self, mid: str) -> str:
+        p = self.peer(mid)
+        return (p.name or p.host) if p is not None else "a machine no longer listed"
+
+    def put_views(self, mid: str, body: dict) -> dict:
+        """Hand saved views to one peer (1.16.0, view_sync). Not a command: it moves nothing there, so it is
+        sent whether or not this PC works alone. Blocking (≤ CMD_TIMEOUT_S); a peer that is not online is not
+        tried at all."""
+        import view_sync
+        p = self.peer(mid)
+        if p is None or not p.online:
+            return {"ok": False, "error": view_sync.AWAY}
+        try:
+            conn = http.client.HTTPConnection(p.host, p.port, timeout=CMD_TIMEOUT_S)
+            try:
+                conn.request("POST", view_sync.PATH, body=json.dumps(body).encode("utf-8"),
+                             headers={"Content-Type": "application/json", **self.command_headers()})
+                resp = conn.getresponse()
+                raw = resp.read()
+            finally:
+                conn.close()
+            if resp.status == 401:
+                return {"ok": False, "error": "needs token"}
+            if resp.status == 404:               # no such path there: a SlideQueue from before 1.16.0
+                return {"ok": False, "error": view_sync.OLDER}
             res = json.loads(raw.decode("utf-8")) if raw else {}
             return res if isinstance(res, dict) else {"ok": False, "error": "bad response"}
         except Exception as exc:                 # noqa: BLE001

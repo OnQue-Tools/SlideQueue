@@ -154,6 +154,72 @@ def test_raise_above_menu_bar_is_a_no_op_off_macos():
         assert mac_window.raise_above_menu_bar("SlideQueue — PDF Viewer") is False
 
 
+def test_the_background_is_lifted_just_above_the_menu_bar_and_stays_in_its_own_space():
+    # The PDF slides go to the screen-saver level and into every Space; the background between talks only
+    # just above the menu bar (24) and nowhere else: a deck still opens above it, and it never sits on top
+    # of another program's full screen (Chrome's, for a Google deck).
+    import mac_window
+
+    class Win:
+        def __init__(self, title):
+            self._title, self.level, self.behavior = title, 0, None
+        def title(self):
+            return self._title
+        def setLevel_(self, level):
+            self.level = level
+        def setCollectionBehavior_(self, behavior):
+            self.behavior = behavior
+
+    pdf, back, other = Win("SlideQueue — PDF  [1 / 2]"), Win("SlideQueue — Background"), Win("SlideQueue")
+    wins = [other, pdf, back]
+    assert mac_window.raise_window(wins, "SlideQueue — Background", mac_window.ABOVE_MENU_BAR, False) is True
+    assert (back.level, back.behavior) == (25, None), (back.level, back.behavior)
+    assert mac_window.raise_window(wins, "SlideQueue — PDF") is True
+    assert pdf.level == 1000 and pdf.behavior == (1 << 0) | (1 << 8), (pdf.level, pdf.behavior)
+    assert (other.level, other.behavior) == (0, None)
+    assert mac_window.raise_window(wins, "SlideQueue — Nothing") is False
+
+
+@mac_gui_only
+def test_background_window_sits_above_the_menu_bar():
+    import tkinter as tk
+
+    import Quartz
+    from AppKit import NSApplication
+    from PIL import Image
+
+    import holding
+    from monitors import list_monitors
+    mons = list_monitors()
+    out = ([m for m in mons if not m.is_primary] or mons)[0]
+    folder = tempfile.mkdtemp(prefix="sq-hold-")
+    picture = os.path.join(folder, "back.png")
+    Image.new("RGB", (160, 90), (20, 40, 200)).save(picture)
+    store = holding.HoldingStore(folder)
+    with open(picture, "rb") as f:
+        store.put(f.read(), "back.png")
+    root = tk.Tk()
+    root.withdraw()
+
+    def level():
+        root.update()
+        return [w.level() for w in NSApplication.sharedApplication().windows()
+                if str(w.title()) == holding.TITLE and w.isVisible()]
+    try:
+        screen = holding.HoldingScreen(root, lambda: (out.x, out.y, out.width, out.height), store)
+        menu_bar = Quartz.CGWindowLevelForKey(Quartz.kCGMainMenuWindowLevelKey)
+        screen.update("IDLE")
+        assert level() == [menu_bar + 1], (level(), menu_bar)
+        screen.update("LIVE")
+        assert level() == []
+        screen.update("IDLE")                              # back after a deck: still above the bar
+        assert level() == [menu_bar + 1], (level(), menu_bar)
+    finally:
+        root.destroy()
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 @mac_gui_only
 def test_pdf_window_sits_above_the_menu_bar():
     import tkinter as tk

@@ -6,6 +6,8 @@ CallTime leaves it in front and the presentation stops moving (reported at the h
 SlideQueue already hooks the keyboard (hotkey.py) and moves slides without focus, so it listens for the
 clicker's keys itself.
 
+On a Mac (1.16.0) the keys come from hotkey.py's event tap under the same names, and the same rules decide.
+
 Clicker.key() holds the key rules and runs on the keyboard hook thread; it calls act(action, key) and the
 app (main.py) decides on the main thread whether to move the slide: the setting is on, a deck is on screen,
 and the presentation isn't the window that acts on that key itself (so a press never counts twice).
@@ -18,6 +20,7 @@ and the presentation isn't the window that acts on that key itself (so a press n
 """
 from __future__ import annotations
 
+import sys
 import time
 
 PAGES = {"page down": "next", "page up": "prev"}
@@ -26,8 +29,23 @@ EDITING = {"backspace", "delete", "enter", "tab", "up", "down", "home", "end"}
 TYPING_QUIET_S = 10.0
 
 
+def mac_modifiers_held(flags_now=None) -> bool:
+    """Whether macOS says Shift, Control, Option or Command is down right now (1.16.0). *flags_now*: the
+    session's modifier flags, for the tests. When it cannot be told: as if held, so no slide moves by mistake."""
+    try:
+        if flags_now is None:
+            import Quartz
+            flags_now = lambda: Quartz.CGEventSourceFlagsState(     # noqa: E731
+                Quartz.kCGEventSourceStateCombinedSessionState)
+        return bool(int(flags_now()) & (0x20000 | 0x40000 | 0x80000 | 0x100000))
+    except Exception:
+        return True
+
+
 def modifiers_held() -> bool:
-    """Whether Windows says Shift, Ctrl, Alt or a Windows key is down right now."""
+    """Whether the system says Shift, Ctrl, Alt or a Windows (on a Mac: Command) key is down right now."""
+    if sys.platform == "darwin":
+        return mac_modifiers_held()
     try:
         import ctypes
         state = ctypes.windll.user32.GetAsyncKeyState
@@ -37,7 +55,7 @@ def modifiers_held() -> bool:
 
 
 def _is_modifier(name: str) -> bool:
-    return any(m in name for m in ("ctrl", "alt", "shift", "windows"))
+    return any(m in name for m in ("ctrl", "alt", "shift", "windows", "cmd"))
 
 
 class Clicker:

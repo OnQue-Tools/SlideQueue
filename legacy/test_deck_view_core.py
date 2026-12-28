@@ -67,21 +67,22 @@ def path(name):
 
 class Rig:
     def __init__(self, presenter_view=True, folder=None, scanned=True, folder_ok=True, watch="W:/watch",
-                 notes_open=True, platform="win32"):
+                 notes_open=True, platform="win32", pptx_in_keynote=False):
         self.notes_open = notes_open
+        self.pptx_in_keynote = pptx_in_keynote
         self.data, self.clock = {}, [1000.0]
         self.store = deck_views.Store(self.data, lambda: None, now=lambda: self.clock[0])
         self.calls, self.logs, self.opened = [], [], []
         self.presenter_view, self.folder, self.scanned, self.folder_ok = presenter_view, folder or [], scanned, folder_ok
         self.watch = watch
         self.core = CommandCore(
-            Playlist(), lambda fn: fn(), open_item=self.opened.append, close_current=lambda: None,
+            Playlist(platform=platform), lambda fn: fn(), open_item=self.opened.append, close_current=lambda: None,
             slide=lambda a, n: None, live_type=lambda: "pptx", ui_log=self.logs.append,
             display=lambda: {"presenter_view": self.presenter_view},
             folder_provider=lambda: list(self.folder), folder_scanned=lambda: self.scanned,
             folder_ok=lambda: self.folder_ok, watch_folder=lambda: self.watch,
             views=self.store, save_view=self.calls.append, notes_open=lambda: self.notes_open,
-            platform=platform)
+            platform=platform, pptx_in_keynote=lambda: self.pptx_in_keynote)
 
     def add(self, *names):
         for n in names:
@@ -391,7 +392,7 @@ def test_d2_save_view_on_a_pdf():
 
 
 def test_m1_on_a_mac_a_powerpoint_deck_gets_the_view_saved_on_a_mac():
-    """1.17.0: PowerPoint for Mac. A saved deck gets its view; once one deck in the queue has one, every other
+    """1.16.0: PowerPoint for Mac. A saved deck gets its view; once one deck in the queue has one, every other
     PowerPoint deck gets an empty view, which the player reads as "PowerPoint as it was found"."""
     r = Rig(platform="darwin")
     a, b = r.add("A.pptx", "B.pptx")
@@ -428,6 +429,47 @@ def test_m3_save_view_on_a_mac_stores_what_the_player_read():
     assert r.core.status()["queue"][0]["view_saved"] is True
     assert "view saved: A.pptx" in r.messages(), r.messages()
     assert r.core.view_for(r.item("A.pptx")) == {"split": 0.4917, "notes": 0.2838, "zoom": 133}
+
+
+KEY_LAYOUT = {"sets": [{"ConfigurationSetUUID": "5BB0", "ConfigurationSetConfigurationData": [
+    {"PresenterNotesTextScaleFactor": 2.0, "VisibleElementIdentifiers": ["a", "b"]}]}], "active": "5BB0"}
+
+
+def test_k1_a_keynote_deck_gets_its_saved_layout_and_the_others_nothing():
+    """1.16.0: Keynote's presenter display. A deck with nothing saved gets no view even when another has one:
+    the player gives Keynote its own layout back when a saved deck comes off air."""
+    r = Rig(platform="darwin")
+    a, b = r.add("A.key", "B.key")
+    assert r.core.view_for(a) is None
+    r.store.put_key("A.key", KEY_LAYOUT)
+    assert r.core.view_for(a) == KEY_LAYOUT and r.core.view_for(b) is None, (r.core.view_for(a), r.core.view_for(b))
+    assert {e["display_name"]: e["view_saved"] for e in r.core.status()["queue"]} == {"A.key": True, "B.key": False}
+    r.presenter_view = False
+    assert r.core.view_for(a) is None
+
+
+def test_k2_a_powerpoint_file_gets_the_view_of_the_program_that_plays_it():
+    r = Rig(platform="darwin")
+    a, b = r.add("A.pptx", "B.pptx")
+    r.store.put_key("A.pptx", KEY_LAYOUT)                           # saved while Keynote played it
+    r.store.put_mac("A.pptx", 0.49, 0.28, 133)                      # and while PowerPoint did
+    assert r.core.view_for(a) == {"split": 0.49, "notes": 0.28, "zoom": 133}
+    r.pptx_in_keynote = True                                        # Settings: play PowerPoint files with Keynote
+    assert r.core.view_for(a) == KEY_LAYOUT and r.core.view_for(b) is None, (r.core.view_for(a), r.core.view_for(b))
+
+
+def test_k3_save_view_on_a_keynote_deck_stores_keynotes_layout():
+    r = Rig(platform="darwin", notes_open=False)                    # no notes window to ask about: Keynote's own
+    r.add("A.key")
+    r.go_live("A.key")
+    assert r.core.status()["can_save_view"] is True
+    assert r.core.save_view().get("ok") and r.calls == ["A.key"], r.calls
+    r.core.on_player_event({"type": "view_saved", "name": "A.key", "text": None, "error": "", "key": KEY_LAYOUT})
+    assert r.store.key_view("A.key") == KEY_LAYOUT
+    assert r.core.status()["queue"][0]["view_saved"] is True
+    assert "view saved: A.key" in r.messages(), r.messages()
+    r.presenter_view = False
+    assert r.core.save_view()["error"] == "Presenter View is off"
 
 
 def main() -> int:

@@ -131,6 +131,16 @@ def test_new_machine_id_over_the_network_needs_the_token():
 
 # ── H4: one copy of SlideQueue at a time ─────────────────────────────────────
 
+def test_the_web_remote_opened_on_this_computer_is_never_the_listening_address():
+    """Open to the network, the web remote listens on 0.0.0.0, "every address of this computer". That is where
+    it listens, not a place a browser can go: "Open" on a machine's row, the tray's "Open web remote" and the
+    status line all gave http://0.0.0.0:8760/ and the browser showed an error page (the owner, 2026-12-27)."""
+    from remote_server import RemoteServer
+    assert RemoteServer(None, host="0.0.0.0", port=8760).url == "http://localhost:8760/"
+    assert RemoteServer(None, host="127.0.0.1", port=8761).url == "http://localhost:8761/"
+    assert RemoteServer(None, host="192.168.1.20", port=8760).url == "http://192.168.1.20:8760/"
+
+
 def test_single_instance_second_copy_is_refused_and_shows_the_first():
     import single_instance as si
     name = f"OnQue.SlideQueue.test.{uuid.uuid4().hex}"
@@ -147,6 +157,8 @@ def test_single_instance_second_copy_is_refused_and_shows_the_first():
     again = si.acquire(name)
     assert again is not None, "the lock was not released"
     again.close()
+    if si._MAC:                 # the Mac's lock is a file in the settings folder: the test's own is taken away
+        os.remove(si._mac_names(name)[0])
 
 
 def test_single_instance_elevated_first_copy_still_counts_as_running():
@@ -213,6 +225,94 @@ def test_version_single_source():
     iss = open(os.path.join(ROOT, "installer.iss"), encoding="utf-8").read()
     m = re.search(r'#define AppVersion "([^"]+)"', iss)
     assert m and m.group(1) == __version__, (m and m.group(1), __version__)
+
+
+def test_a_test_build_is_told_apart_by_its_build_number_not_by_the_version():
+    """The owner, 2026-12-26: work in progress does not use up version numbers; what is published gets the
+    number after the last published one. So the version stays, and each build that is handed over to be tried
+    has its own build number: in the exe, in Setup's file name and file version, in the Mac bundle and .dmg."""
+    import version
+    import build_installer
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version.__version__), version.__version__
+    assert isinstance(version.BUILD, int) and version.BUILD >= 0, version.BUILD      # 0: the published build
+    assert build_installer.BUILD == version.BUILD
+    v, b = version.__version__, version.BUILD
+    info = build_installer.version_info_text()
+    parts = ", ".join(v.split("."))
+    assert f"filevers=({parts}, {b})" in info and f"prodvers=({parts}, {b})" in info, info[:200]
+    # the text people read in the file's properties says "build", so 1.16.0.5 is not taken for a version 1.16.5
+    # (the published build, BUILD = 0, shows the version alone: test_what_is_published_shows_the_version_alone)
+    if b:
+        assert f"u'FileVersion', u'{v}.{b}'" in info and f"u'ProductVersion', u'{v} build {b}'" in info
+        assert build_installer.setup_name() == f"SlideQueue_Setup_{v}_build{b}.exe", build_installer.setup_name()
+    else:
+        assert f"u'FileVersion', u'{v}'" in info and f"u'ProductVersion', u'{v}'" in info
+        assert build_installer.setup_name() == f"SlideQueue_Setup_{v}.exe", build_installer.setup_name()
+    assert f"/DAppBuild={b}" in build_installer.iscc_defines(False, None)
+    iss = open(os.path.join(ROOT, "installer.iss"), encoding="utf-8").read()
+    assert "\nAppVersion={#AppVersion}\n" in iss                 # Windows' list of programs: the version alone
+    assert "\nVersionInfoVersion={#AppVersion}.{#AppBuild}\n" in iss
+    assert '#define SetupName "SlideQueue_Setup_" + AppVersion + "_build" + AppBuild\n' in iss
+    assert "\nOutputBaseFilename={#SetupName}\n" in iss
+
+
+def test_the_mac_build_carries_the_same_build_number():
+    import version
+    v, b = version.__version__, version.BUILD
+    spec = open(os.path.join(ROOT, "SlideQueue-mac.spec"), encoding="utf-8").read()
+    assert '"CFBundleShortVersionString": VERSION,' in spec and '"CFBundleVersion": BUNDLE_VERSION,' in spec
+    scope = {}
+    exec(re.search(r"^with open\(\"legacy/version.py\".*?(?=^\S)", spec, re.S | re.M).group(0),
+         {"open": lambda p, **kw: open(os.path.join(ROOT, p), **kw), "re": re}, scope)
+    # the published build (BUILD = 0): the bundle's second number is the version, no build in the file's name
+    assert scope["VERSION"] == v and scope["BUILD"] == str(b), scope
+    assert scope["BUNDLE_VERSION"] == (str(b) if b else v), scope
+    import importlib.util
+    mod = importlib.util.spec_from_file_location("build_mac_for_test", os.path.join(ROOT, "build_mac.py"))
+    build_mac = importlib.util.module_from_spec(mod)
+    mod.loader.exec_module(build_mac)
+    named = f"SlideQueue-{v}-build{b}-arm64.dmg" if b else f"SlideQueue-{v}-arm64.dmg"
+    assert os.path.basename(build_mac.DMG) == named, build_mac.DMG
+    sh = open(os.path.join(ROOT, "mac_dev.sh"), encoding="utf-8").read()
+    assert "dmg=SlideQueue-$version-build$build-arm64.dmg" in sh
+
+
+def test_what_is_published_shows_the_version_alone():
+    """What is published carries the version alone, never a build number. BUILD = 0 is the published
+    build: its files are named and numbered as 1.15.0's were, and no build number shows anywhere."""
+    import io
+    import version
+    import build_installer
+    v = version.__version__
+    parts = ", ".join(v.split("."))
+    assert build_installer.setup_name(0) == f"SlideQueue_Setup_{v}.exe", build_installer.setup_name(0)
+    assert build_installer.setup_name(8) == f"SlideQueue_Setup_{v}_build8.exe", build_installer.setup_name(8)
+    info = build_installer.version_info_text(0)
+    assert f"filevers=({parts}, 0)" in info and f"prodvers=({parts}, 0)" in info, info[:200]
+    assert f"u'FileVersion', u'{v}'" in info and f"u'ProductVersion', u'{v}'" in info, info
+    assert " build " not in info and "_build" not in info.split("\n", 1)[1], info
+    iss = open(os.path.join(ROOT, "installer.iss"), encoding="utf-8").read()
+    assert '#if AppBuild == "0"\n  #define SetupName "SlideQueue_Setup_" + AppVersion\n#else\n' in iss
+    # the Mac: the bundle's second number is the version itself, the disk image has no build in its name
+    spec = open(os.path.join(ROOT, "SlideQueue-mac.spec"), encoding="utf-8").read()
+    published = f'__version__ = "{v}"\nBUILD = 0\n'
+    scope = {}
+    exec(re.search(r"^with open\(\"legacy/version.py\".*?(?=^\S)", spec, re.S | re.M).group(0),
+         {"open": lambda p, **kw: io.StringIO(published), "re": re}, scope)
+    assert scope["BUNDLE_VERSION"] == v, scope
+    import importlib.util
+    mod = importlib.util.spec_from_file_location("build_mac_for_test", os.path.join(ROOT, "build_mac.py"))
+    build_mac = importlib.util.module_from_spec(mod)
+    mod.loader.exec_module(build_mac)
+    assert build_mac.dmg_name(v, "0") == f"SlideQueue-{v}-arm64.dmg", build_mac.dmg_name(v, "0")
+    assert build_mac.dmg_name(v, "8") == f"SlideQueue-{v}-build8-arm64.dmg", build_mac.dmg_name(v, "8")
+    assert build_mac.bundle_version(v, "0") == v and build_mac.bundle_version(v, "8") == "8"
+    sh = open(os.path.join(ROOT, "mac_dev.sh"), encoding="utf-8").read()
+    assert '[ "$build" = 0 ] && dmg=SlideQueue-$version-arm64.dmg' in sh
+    # About, in SlideQueue itself
+    import ui
+    assert ui.version_line(v, 0) == f"Version {v}", ui.version_line(v, 0)
+    assert ui.version_line(v, 8) == f"Version {v}, build 8", ui.version_line(v, 8)
 
 
 # ── every name used in the files changed for Room Control is defined ─────────

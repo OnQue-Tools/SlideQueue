@@ -19,12 +19,25 @@ import time
 from typing import Callable, NamedTuple, Optional
 
 import mac_script
-from mac_script import ScriptError, q
+from mac_script import ScriptError, ScriptTimeout, q
+
+START_TIMEOUT_S = 15.0                   # the start script: its key press is the one thing that must not be cut short
+START_RETRY_S = 1.0                      # PowerPoint was not in front for the start key: try again
+START_AGAIN_S = 20.0                     # the key was pressed with PowerPoint in front, and still no show
+START_PRESSES = 5
+KEYNOTE_NO_WINDOW = -1708                # "show next" while Keynote's show is hidden (see Keynote._turn)
 
 KEYNOTE_ID = "com.apple.Keynote"
 POWERPOINT_ID = "com.microsoft.Powerpoint"
 OPEN_STALL_S = 180.0
 NAV_TIMEOUT_S = 5.0
+# What goes through System Events (windows, Presenter View, keys). It normally answers in about 0.1 s, but it
+# answers one asker at a time: a slow question from any other program holds ours up (seen at 3 to 5 s, from a
+# test's own watcher, build Mac, 2026-12-26; first read wrongly as PowerPoint being slow with two screens).
+# Cut off at 5 s then, a saved view was not applied and macOS put up its Accessibility warning for SlideQueue
+# although the permission was given (System Events checks the asker as it answers, and the asker was gone).
+# So these wait longer (1.16.0).
+UI_TIMEOUT_S = 15.0
 POLL_STEP_S = 0.25
 
 
@@ -68,7 +81,8 @@ def _parse_windows(text: str) -> list:
         parts = line.split("\t")
         if len(parts) == 5:
             try:
-                wins.append(ShowWindow(parts[0], *(int(float(p)) for p in parts[1:])))
+                # "-1920,0": AppleScript writes a number the way the Mac's region does
+                wins.append(ShowWindow(parts[0], *(int(float(p.replace(",", "."))) for p in parts[1:])))
             except ValueError:
                 continue
     return wins
@@ -101,6 +115,7 @@ class _Deck:
         self._clock = clock
         self._sleep = sleep
         self._count = 0
+        self.show_over = False              # by the last position(): the program has no show of this deck any more
 
     def _running(self) -> bool:
         return self._script(f"-- sq:running\nreturn (application id {q(self.bundle_id)} is running) as text",
@@ -108,22 +123,28 @@ class _Deck:
 
     def _wait(self, step: Callable[[], object], cancelled: Callable[[], bool]):
         """Poll *step* until it returns something truthy. Fails when cancelled, when the app quits, or after
-        OPEN_STALL_S without an answer."""
+        OPEN_STALL_S without an answer. An answer that comes too late (the app is busy opening, or macOS is:
+        about 5 s were measured at the first show after SlideQueue started, with two screens) is "not yet"
+        (1.16.0)."""
         since = self._clock()
         while True:
             if cancelled():
                 raise OpenCancelled()
-            got = step()
-            if got:
-                return got
-            if not self._running():
+            try:
+                got = step()
+                if got:
+                    return got
+                gone = not self._running()
+            except ScriptTimeout:
+                gone = False
+            if gone:
                 raise ScriptError(f"{self.app_name} quit while opening")
             if self._clock() - since > OPEN_STALL_S:
                 raise OpenStalled(f"{self.app_name} made no progress for 3 minutes")
             self._sleep(POLL_STEP_S)
 
     def windows(self) -> list:
-        return _parse_windows(self._script(_windows_script(self.bundle_id), timeout=NAV_TIMEOUT_S))
+        return _parse_windows(self._script(_windows_script(self.bundle_id), timeout=UI_TIMEOUT_S))
 
 
 class KeynoteDeck(_Deck):
@@ -195,13 +216,28 @@ class KeynoteDeck(_Deck):
         """Where the show is; a show that ended (or was stopped in Keynote) reads as its last slide."""
         pos = self._read()
         self._count = pos.count
+        self.show_over = not pos.playing
         return pos if pos.playing else Position(pos.count, pos.count, False)
 
     def next(self) -> None:
-        self._tell("next", "  show next")
+        self._turn("next", "  show next", +1)
 
     def prev(self) -> None:
-        self._tell("prev", "  show previous")
+        self._turn("prev", "  show previous", -1)
+
+    def _turn(self, name: str, body: str, step: int) -> None:
+        """Next / previous. With one screen Keynote hides its show while another program is in front (the
+        clicker's case) and then refuses both with "No window"; it still takes a slide number, so the deck
+        goes to the slide after / before (1.16.0; a slide's builds are then not played one by one)."""
+        try:
+            self._tell(name, body)
+        except ScriptError as exc:
+            if exc.code != KEYNOTE_NO_WINDOW:
+                raise
+            pos = self._read()
+            if pos.playing and 1 <= pos.current + step <= pos.count:
+                self._count = pos.count
+                self.goto(pos.current + step)
 
     def goto(self, n: int) -> None:
         if not self._count:
@@ -238,7 +274,7 @@ def type_digits(n: int, script=None) -> None:
                                "  repeat 40 times\n    if frontmost of pp then exit repeat\n    delay 0.05\n"
                                "  end repeat\n  delay 0.1\n"
                                "  if not (frontmost of pp) then error \"PowerPoint did not come to the front\"\n"
-                               f"{keys}  key code 36\nend tell")
+                               f"{keys}  key code 36\nend tell", timeout=UI_TIMEOUT_S)
 
 
 # PowerPoint's Presenter View, as System Events shows it (PowerPoint 16.118, build Mac, 2026-12-26). It is the
@@ -296,7 +332,7 @@ def _parse_view(text: str) -> Optional[dict]:
 
 
 class PowerPointDeck(_Deck):
-    """PowerPoint always shows with presenter view on a Mac: with it off, PowerPoint mirrors every screen.
+    """A deck in PowerPoint. With Presenter View: `start`. Without it (1.16.0): `start_alone`, then `fill`.
     Window roles come from PowerPoint itself ("slides" = its slide show window; "presenter" = the PowerPoint
     window the size of its presenter view window), so they don't depend on the UI language."""
     app_name = "PowerPoint"
@@ -306,6 +342,8 @@ class PowerPointDeck(_Deck):
         super().__init__(*a, **kw)
         self._keys = keys
         self.name = ""
+        self._alone = False                  # the show was started without Presenter View
+        self._home = None                    # then: where the editor window was (x, y, w, h), until it is back
 
     def _tell(self, name: str, body: str, timeout: float = NAV_TIMEOUT_S) -> str:
         return self._script(f"-- sq:{name}\ntell application id {q(POWERPOINT_ID)}\n{body}\nend tell",
@@ -313,6 +351,9 @@ class PowerPointDeck(_Deck):
 
     def _pres(self) -> str:
         return f"presentation {q(self.name)}"
+
+    def _editor(self) -> str:
+        return f"document window 1 of {self._pres()}"
 
     def open(self, path: str, cancelled: Callable[[], bool]) -> None:
         import os
@@ -323,22 +364,155 @@ class PowerPointDeck(_Deck):
                 "    if name of presentation i is wanted then set hit to i\n"
                 "  end repeat\n  return hit as text")
         self._wait(lambda: int(self._tell("find doc", find) or "0"), cancelled)
+        self._left_to_right()
+
+    def _left_to_right(self) -> None:
+        """Show the deck left to right whatever direction it was saved with (as on Windows since 1.10.3).
+
+        In the show of a deck made right-to-left PowerPoint reverses the arrow keys: the right arrow goes back
+        (build Mac, 2026-12-26, PowerPoint 16.118). The layout direction is the direction of PowerPoint's
+        interface for this deck, not of the text on its slides; it is set on the open presentation only, which
+        is never saved. A deck that is already left to right is not written to."""
+        try:
+            was = self._tell("direction", f"  return (layout direction of {self._pres()}) as text")
+            if was != "left to right":
+                self._tell("set direction", f"  set layout direction of {self._pres()} to left to right")
+                print("[player] PowerPoint: the deck was right-to-left, showing it left to right")
+        except Exception as exc:                                   # noqa: BLE001  the show still plays
+            print(f"[player] PowerPoint: could not set the deck's direction (ignored): {exc}")
 
     def start(self, cancelled: Callable[[], bool]) -> Position:
         # Presenter view is started the way a person starts it, Option+Return from slide 1 of the editor:
         # a scripted `run slide show` with presenter view wedges PowerPoint 16.115 (no show until it is
-        # restarted), and without presenter view PowerPoint mirrors every screen. Needs Accessibility.
-        self._script(f"-- sq:start\ntell application id {q(POWERPOINT_ID)}\n  activate\n"
-                     "  try\n    go to slide (view of document window 1) number 1\n  end try\nend tell\n"
-                     "delay 0.5\ntell application \"System Events\" to key code 36 using option down",
-                     timeout=NAV_TIMEOUT_S)
+        # restarted). Needs Accessibility. Without presenter view: start_alone.
+        #
+        # 1.16.0: a key goes to whatever program is in front. Another program taking the front in that half
+        # second (SlideQueue's own Chrome, just started) lost the key and the deck stayed "loading" for
+        # 3 minutes. So the key is pressed only with PowerPoint in front and no show yet; when PowerPoint was
+        # not in front it is tried again at once, and when it was but no show came, after START_AGAIN_S (not
+        # sooner: a big deck takes its time, and a second Option+Return would land in the show).
+        try:
+            answer = self._press_start()
+        except ScriptTimeout:                      # pressed or not: unknown, so wait as if it was
+            answer = "pressed"
+        pressed, at = 1, self._clock()
+
+        def showing():
+            nonlocal answer, pressed, at
+            pos = self._read()
+            if pos.playing and pos.current >= 1:
+                return pos
+            no_show = not pos.playing and pos.current == 0
+            wait = START_AGAIN_S if answer == "pressed" else START_RETRY_S
+            if no_show and pressed < START_PRESSES and self._clock() - at >= wait:
+                try:
+                    answer = self._press_start()
+                except ScriptError as exc:
+                    print(f"[player] PowerPoint: starting the show again failed (still waiting): {exc}")
+                pressed, at = pressed + 1, self._clock()
+            return None
+        pos = self._wait(showing, cancelled)
+        self._count = pos.count
+        return pos
+
+    def _press_start(self) -> str:
+        """Option+Return in PowerPoint's editor. "pressed", "not in front" (no key was sent) or "showing"."""
+        return self._script(
+            f"-- sq:start\ntell application id {q(POWERPOINT_ID)}\n"
+            "  if (count of slide show windows) > 0 then return \"showing\"\n  activate\n"
+            "  try\n    go to slide (view of document window 1) number 1\n  end try\nend tell\n"
+            # A script through System Events can be held up for seconds by another program's question to it
+            # (hence the limit). In that wait another program can take the front (SlideQueue's own Chrome,
+            # warming up just after the start): PowerPoint had said it was in front, the key went to Chrome,
+            # and the show came 20 s late. So System Events says who is in front, in the same step that
+            # presses the key.
+            # While one program hands the front to another there is none in front for a moment, and the
+            # question fails (-1719, 1 of 5 starts): "not in front" too.
+            "delay 0.5\ntell application \"System Events\"\n"
+            "  try\n    set who to bundle identifier of first process whose frontmost is true\n"
+            "  on error msg number n\n    if n is -1719 then return \"not in front\"\n"
+            "    error msg number n\n  end try\n"
+            f"  if who is not {q(POWERPOINT_ID)} then return \"not in front\"\n"
+            "  key code 36 using option down\nend tell\nreturn \"pressed\"",
+            timeout=START_TIMEOUT_S)
+
+    # ── without Presenter View (1.16.0) ──
+    # PowerPoint for Mac has two shows without Presenter View. The speaker's mirrors every screen (owner's Mac,
+    # 2026-11-21). The other plays in a window, which is the deck's own window: put on a screen and made full
+    # screen there it is the slides alone, the other screens stay as they are, and slides turn by script with
+    # any program in front (build Mac, two screens, 2026-12-26, PowerPoint 16.118). That one is used.
+
+    def editor_place(self) -> tuple:
+        """Where the deck's editor window is: (x, y, w, h)."""
+        w = self._editor()
+        text = self._tell("editor", f"  return \"\" & ((left position of {w}) as integer) & tab & "
+                                    f"((top of {w}) as integer) & tab & ((width of {w}) as integer) & tab & "
+                                    f"((height of {w}) as integer)")
+        x, y, wide, high = (int(v) for v in text.split("\t"))
+        return x, y, wide, high
+
+    def start_alone(self, cancelled: Callable[[], bool]) -> Position:
+        """Start the show without Presenter View: in a window, for `fill` to put on a screen. Started by
+        script, with no key (Option+Return is what brings Presenter View; the scripted start only wedged
+        PowerPoint with Presenter View)."""
+        self._alone, self._home = True, None
+        home = None
+        try:
+            home = self.editor_place()             # the editor goes back there when the show ends: position()
+        except (ScriptError, ValueError) as exc:
+            print(f"[player] PowerPoint: where its editor is was not read (ignored): {exc}")
+        try:
+            self._tell("start alone", f"  set ss to slide show settings of {self._pres()}\n"
+                                      "  set show type of ss to slide show type window\n"
+                                      "  set show with presenter of ss to false\n"
+                                      "  run slide show ss", timeout=START_TIMEOUT_S)
+        except ScriptTimeout:
+            pass                                   # asked or not: unknown, so wait as if it was
 
         def showing():
             pos = self._read()
             return pos if pos.playing and pos.current >= 1 else None
         pos = self._wait(showing, cancelled)
-        self._count = pos.count
+        self._count, self._home = pos.count, home
         return pos
+
+    def fill(self, screen: tuple) -> bool:
+        """Put the show `start_alone` started on *screen* (x, y, w, h), full screen. True when it is.
+
+        The window is found by where PowerPoint says its show window is: its title is in PowerPoint's
+        language. It is given the screen's size before it is made full screen because macOS does that on the
+        screen holding most of the window. Needs Accessibility. With "Displays have separate Spaces" switched
+        off in macOS (it is on unless someone changed it), a full-screen window blanks the other screens."""
+        x, y, w, h = (int(v) for v in screen)
+        show = "slide show window 1"
+        answer = self._script(
+            f"-- sq:fill\ntell application id {q(POWERPOINT_ID)}\n"
+            f"  set p to {{(left position of {show}) as integer, (top of {show}) as integer}}\n"
+            f"  set s to {{(width of {show}) as integer, (height of {show}) as integer}}\nend tell\n"
+            f"tell application \"System Events\" to tell (first process whose bundle identifier is "
+            f"{q(POWERPOINT_ID)})\n"
+            "  set nm to missing value\n  repeat with i from 1 to count of windows\n"
+            "    if (position of window i) is p and (size of window i) is s then\n"
+            "      set nm to name of window i\n      exit repeat\n    end if\n  end repeat\n"
+            "  if nm is missing value then return \"not found\"\n"
+            f"  set position of window nm to {{{x}, {y}}}\n  set size of window nm to {{{w}, {h}}}\n"
+            "  set value of attribute \"AXFullScreen\" of window nm to true\n"
+            "  repeat 24 times\n    delay 0.25\n    try\n"
+            "      if (value of attribute \"AXFullScreen\" of window nm) then return \"full\"\n"
+            "    end try\n  end repeat\n  return \"window\"\nend tell", timeout=UI_TIMEOUT_S)
+        return answer == "full"
+
+    def _editor_back(self, home: tuple) -> None:
+        """The show in a window has ended (Esc, or next after the "end of show" screen): PowerPoint's editor
+        is in that window now, on the audience's screen. Put it where it was before the show."""
+        x, y, w, h = home
+        win = self._editor()
+        try:
+            self._tell("editor back", f"  set left position of {win} to {x}\n  set top of {win} to {y}\n"
+                                      f"  try\n    set width of {win} to {w}\n    set height of {win} to {h}\n"
+                                      "  end try")
+        except ScriptError as exc:
+            print(f"[player] PowerPoint: its editor was not put back (ignored): {exc}")
 
     def _read(self) -> Position:
         text = self._tell("position", f"  set c to count of slides of {self._pres()}\n"
@@ -355,6 +529,10 @@ class PowerPointDeck(_Deck):
         """Where the show is; no show window, the "done" screen or past the end reads as the last slide."""
         pos = self._read()
         self._count = pos.count
+        self.show_over = not pos.playing and pos.current == 0          # no show window; the "done" screen is one
+        if self._home and not pos.playing and pos.current == 0:        # a show in a window that has ended
+            home, self._home = self._home, None
+            self._editor_back(home)
         if not pos.playing or pos.current > pos.count:
             return Position(pos.count, pos.count, False)
         return pos
@@ -381,12 +559,12 @@ class PowerPointDeck(_Deck):
             if last or self._at(n):
                 return
 
-    # ── Presenter View: a deck's saved view (1.17.0, deck_views.MAC_PARTS) ──
+    # ── Presenter View: a deck's saved view (1.16.0, deck_views.MAC_PARTS) ──
 
     def _view(self, name: str, actions: str = "") -> Optional[dict]:
         """Do *actions* in Presenter View, then read it."""
         return _parse_view(self._script(f"-- sq:view {name}\n" + _PV_FIND.replace("@ID@", q(POWERPOINT_ID))
-                                        + actions + _PV_READ, timeout=NAV_TIMEOUT_S))
+                                        + actions + _PV_READ, timeout=UI_TIMEOUT_S))
 
     def read_view(self) -> Optional[dict]:
         """Presenter View as it is now: {"split", "notes"} (each divider's share of the way it can go) and
@@ -469,12 +647,17 @@ class PowerPointDeck(_Deck):
     def close(self) -> None:
         if not self.name:
             return
-        self._tell("close", "  try\n    repeat 10 times\n"
-                            "      if (count of slide show windows) = 0 then exit repeat\n"
-                            "      exit slide show (slideshow view of slide show window 1)\n"
-                            "      delay 0.3\n    end repeat\n  end try\n"
-                            f"  try\n    close {self._pres()} saving no\n  end try")
-        self.name = ""
+        body = ("  try\n    repeat 10 times\n"
+                "      if (count of slide show windows) = 0 then exit repeat\n"
+                "      exit slide show (slideshow view of slide show window 1)\n"
+                "      delay 0.3\n    end repeat\n  end try\n"
+                f"  try\n    close {self._pres()} saving no\n  end try")
+        if self._alone:
+            # Straight from the show (0.2 s on the build Mac): ending the show first would leave PowerPoint's
+            # editor on the audience's screen until the deck is closed. The usual way only if that fails.
+            body = f"  try\n    close {self._pres()} saving no\n    return \"\"\n  end try\n" + body
+        self._tell("close", body)
+        self.name, self._home = "", None
 
     def windows(self) -> list:
         own = _parse_windows(self._tell(
@@ -514,7 +697,7 @@ class PowerPointDeck(_Deck):
                      "  repeat with w in windows\n"
                      f"    if (position of w) is {{{cur.x}, {cur.y}}} and (size of w) is {{{cur.w}, {cur.h}}} then\n"
                      f"      set position of w to {{{int(x)}, {int(y)}}}\n"
-                     "      exit repeat\n    end if\n  end repeat\nend tell", timeout=NAV_TIMEOUT_S)
+                     "      exit repeat\n    end if\n  end repeat\nend tell", timeout=UI_TIMEOUT_S)
 
 
 def screen_of(win, monitors: list):

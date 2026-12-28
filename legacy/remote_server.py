@@ -32,6 +32,12 @@ from web_remote import REMOTE_HTML
 # is in the same room (fleet.command_headers says who asks). Room Control, Companion and this PC's own
 # remote page send no X-SlideQueue-From and are not affected.
 OTHER_ROOM = "this PC takes commands only from its own room's PCs and from Room Control"
+# Working alone (1.16.0): with the switch on, whatever another SlideQueue passes on is refused. Such a request
+# says who sends it (X-SlideQueue-From, since 1.9.1); this machine's own window, clicker, web remote page,
+# Companion and OnQue Room Control send none and go on working. An older SlideQueue sends none either and
+# cannot be told from a web remote.
+ALONE_REFUSED = "this machine works alone: it takes no commands from other machines"
+ALONE_OWN_SWITCH = "working alone is switched at the machine itself"
 ROOM_KEY = re.compile(r"^[A-Za-z0-9_.:-]{0,64}$")
 
 
@@ -171,6 +177,46 @@ class _Handler(BaseHTTPRequestHandler):
         key = info.get("key") or ""
         return not key or self.headers.get("X-SlideQueue-Room") != key
 
+    def _alone(self) -> bool:
+        provider = getattr(self.server, "alone", None)
+        return bool(provider()) if callable(provider) else False
+
+    def _handle_alone(self, sender) -> None:
+        """POST /machine/alone {"on": true|false}: this machine works alone, or not. From the machine's own
+        web remote or Companion only: another SlideQueue is refused, so a main that is half alive cannot
+        switch the backup back."""
+        body = self._read_json()
+        provider = getattr(self.server, "set_alone", None)
+        if provider is None:
+            self._send_json({"ok": False, "error": "not found"}, status=404)
+        elif sender is not None:
+            self._send_json({"ok": False, "error": ALONE_OWN_SWITCH}, status=403)
+        elif not isinstance(body.get("on"), bool):
+            self._send_json({"ok": False, "error": "on: true or false"}, status=400)
+        else:
+            on = body["on"]
+            self._send_json(self.core.call(lambda: provider(on), timeout=COMMAND_WAIT_S))
+
+    def _handle_views(self) -> None:
+        """POST /views/put: saved views from another machine (view_sync.ViewSync.take). Behind the same token
+        and room checks as every command."""
+        import view_sync
+        provider = getattr(self.server, "take_views", None)
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+        except (TypeError, ValueError):
+            n = 0
+        if provider is None or n > view_sync.BODY_MAX:
+            self._drain_small_body()
+            if provider is None:
+                self._send_json({"ok": False, "error": "not found"}, status=404)
+            else:
+                self._send_json({"ok": False, "error": "too large"}, status=413)
+            return
+        body = self._read_json()
+        res = self.core.call(lambda: provider(body), timeout=COMMAND_WAIT_S)
+        self._send_json(res, status=res.pop("_status", 200) if isinstance(res, dict) else 200)
+
     def _handle_room_set(self, query: dict) -> None:
         """POST /room/set {"key", "name"}: OnQue Room Control says which room this PC is in ("" = none)."""
         provider = getattr(self.server, "set_room", None)
@@ -262,7 +308,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not raw_name:
             self._send_json({"ok": False, "error": "name query param required"}, status=400)
             return
-        name = os.path.basename(raw_name)                       # strip any path components
+        name = os.path.basename(raw_name.replace("\\", "/"))    # strip any path components, a PC's too on a Mac
         # a phone's or a Mac's name may hold what Windows refuses (ד"ר, "מה חדש?"): ״ for the quote mark, _ else
         name = name.translate(WINDOWS_UNSAFE)
         from playlist import kept_out
@@ -591,8 +637,24 @@ class _Handler(BaseHTTPRequestHandler):
             self._drain_small_body()
             self._send_json({"ok": False, "error": OTHER_ROOM}, status=403)
             return
+        sender = self.headers.get("X-SlideQueue-From")       # set: another SlideQueue passes this on
+        if path == "/machine/alone":
+            self._handle_alone(sender)
+            return
+        if path == "/views/put":                             # 1.16.0: kept, never applied: also when alone
+            self._handle_views()
+            return
+        if sender is not None and self._alone():
+            self._drain_small_body()
+            self._send_json({"ok": False, "error": ALONE_REFUSED}, status=403)
+            return
 
         if path.startswith("/m/"):
+            if self._alone():                                # working alone: nothing leaves this machine
+                from fleet import ALONE_NOT_SENT
+                self._drain_small_body()
+                self._send_json({"ok": False, "error": ALONE_NOT_SENT}, status=409)
+                return
             self._relay("POST", path, parsed.query)
             return
 
@@ -677,8 +739,12 @@ class _Handler(BaseHTTPRequestHandler):
         if peer is None:
             self._send_json({"ok": False, "error": "unknown machine"}, status=404)
             return
+        # Save view is passed on to the one machine the page looks at (1.16.0 build 7; before, the page showed
+        # the button for that machine and this answered "not found"). It is not in COMMAND_PATHS: a view is
+        # never saved on several machines at once, each has its own screens.
         allowed = RELAY_GET if method == "GET" else COMMAND_PATHS + ("/folder/upload", "/display/set",
-                                                                      "/display/refresh", "/ndi/set")
+                                                                      "/display/refresh", "/ndi/set",
+                                                                      "/deck/save-view")
         if sub not in allowed:
             self._send_json({"ok": False, "error": "not found"}, status=404)
             return
@@ -815,7 +881,11 @@ class RemoteServer:
     def __init__(self, core, host: str = "127.0.0.1", port: int = 8760,
                  token: str = "", upload_dir=None, fleet=None, identity=None,
                  extra_tokens=(), open_loopback: bool = False, new_machine_id=None,
-                 holding=None, display=None, room_files=None, room=None, set_room=None, days=None) -> None:
+                 holding=None, display=None, room_files=None, room=None, set_room=None, days=None,
+                 alone=None, set_alone=None, views=None) -> None:
+        self._views = views                        # callable (body) → result: POST /views/put (view_sync, 1.16.0)
+        self._alone = alone                        # callable → this machine works alone (1.16.0)
+        self._set_alone = set_alone                # callable (on) → result: POST /machine/alone
         self._days = days                          # day_folders.Days: the show's day folders (1.10.0)
         self._room = room                          # callable → {"enabled", "key"}: Room Control mode + this PC's room
         self._set_room = set_room                  # callable (key, name) → result: POST /room/set
@@ -845,7 +915,9 @@ class RemoteServer:
 
     @property
     def url(self) -> str:
-        shown = "localhost" if self._host in ("127.0.0.1", "localhost") else self._host
+        # The address for a browser on this computer. 0.0.0.0 ("every address", open to the network) is where
+        # the server listens and no place to go: browsers refuse it.
+        shown = "localhost" if self._host in ("127.0.0.1", "localhost", "0.0.0.0", "") else self._host
         return f"http://{shown}:{self._port}/"
 
     def start(self) -> None:
@@ -864,6 +936,9 @@ class RemoteServer:
         httpd.new_machine_id = self._new_machine_id
         httpd.room = self._room
         httpd.set_room = self._set_room
+        httpd.alone = self._alone
+        httpd.set_alone = self._set_alone
+        httpd.take_views = self._views
         httpd.upload_dir = self._upload_dir
         httpd.fleet = self._fleet
         httpd.identity = self._identity

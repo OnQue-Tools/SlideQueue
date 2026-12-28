@@ -25,6 +25,8 @@ import threading
 import time
 from typing import TYPE_CHECKING, Optional
 
+import pathlib
+
 import keynote_screens
 import mac_decks
 import mac_slides
@@ -37,19 +39,23 @@ if TYPE_CHECKING:
 
 POLL_S = 0.25
 
-# What the Mac answers for what it cannot do so far. Save view: PowerPoint's Presenter View is read and set
-# through Accessibility (1.17.0), a PDF's is SlideQueue's own; Keynote's and a web deck's are not there yet.
-SAVE_VIEW_NOT_HERE = "On a Mac, Save view works for PowerPoint and PDF decks"
+# Save view on a Mac: PowerPoint's Presenter View is read and set through Accessibility (1.16.0); Keynote's
+# presenter display layout is in Keynote's settings (1.16.0, keynote_screens.py); a PDF's presenter screen is
+# SlideQueue's own.
 NO_PRESENTER_VIEW = "PowerPoint's Presenter View is not on the screen"
+KEYNOTE_ONE_SCREEN = "Keynote shows its presenter display on a second screen"
+NOTES_CLOSED = "The speaker notes window is not open for this deck. Arm it again with Presenter View on, then save"
 VIEW_WAIT_S = 3.0                   # how long Presenter View gets to come up before a saved view is given up
-SIGN_IN_NOT_ON_MAC = "Signing in to Google from Settings is not available on a Mac yet"
+SIGN_IN_OPEN = "The Google sign-in window is open on this Mac: finish signing in and close it first"
 
 _root_ref: Optional["tk.Misc"] = None
 _pdf_viewer = None
 _pdf_fade: float = 0.0             # seconds between a PDF's pages on the audience screen (0 = a cut)
+_keynote_own: Optional[dict] = None  # Keynote's own layout, as it was when the Keynote show on air started
 _found_view: Optional[dict] = None  # PowerPoint's Presenter View as first seen in this run (see _show_view)
 _view_sink = None                   # kept for player.py's interface; PowerPoint's panes are Windows-only
 _event_cb = None
+_signing_in = False                 # the Google sign-in window (google_signin.py) has the Chrome profile
 _current_type: str = ""
 _live_slide: tuple = (0, 0)
 _slide_gen: int = 0                 # bumped on every close: a stale open or poll reports nothing
@@ -62,6 +68,9 @@ _all_monitors: list = []
 _chrome_profile_path: Optional[str] = None
 
 _deck = None                        # the Keynote/PowerPoint deck that is open (worker thread only)
+_deck_path = ""                     # ... as the core named it, once its show is up
+_over_polls = 0                     # idle polls in a row that found its show over
+OVER_POLLS = 3                      # this many (0.75 s) before the show counts as ended
 _jobs: queue.Queue = queue.Queue()
 _pending = 0                        # jobs queued or running
 _pending_lock = threading.Lock()
@@ -258,6 +267,7 @@ def _drain(timeout: float) -> bool:
 
 def _poll() -> None:
     """Idle: report slide moves made in Keynote/PowerPoint itself (clicker, keyboard), and a show that ended."""
+    global _over_polls
     if _deck is None or _current_type not in ("pptx", "key"):
         return
     gen = _slide_gen
@@ -267,16 +277,79 @@ def _poll() -> None:
         return                                                     # busy, a dialog, or closing
     if gen == _slide_gen and (pos.current, pos.count) != _live_slide:
         _emit("slide", current=pos.current, count=pos.count)
+    # 1.16.0: Esc in the show, or a click past its end, and the program has no show any more. The core is
+    # told, clears the deck and the background comes back; until then the deck stayed LIVE over the desktop.
+    _over_polls = _over_polls + 1 if getattr(_deck, "show_over", False) else 0
+    if _over_polls == OVER_POLLS and gen == _slide_gen and _deck_path:
+        _emit("show_ended", item_type=_current_type, path=_deck_path)
 
 
 def _close_deck() -> None:
-    global _deck
+    global _deck, _deck_path, _over_polls
     d, _deck = _deck, None
+    _deck_path, _over_polls = "", 0
     if d is not None:
         try:
             d.close()
         except Exception as exc:                                   # noqa: BLE001
             print(f"[player] close failed: {exc}")
+        if d.bundle_id == KEYNOTE_ID:
+            _give_keynote_its_own()
+
+
+# ── Keynote's presenter display layout (1.16.0) ──────────────────────────────
+# Keynote has one layout for every deck and keeps it in its settings. A deck's saved layout is written there
+# before its show starts; Keynote's own is kept in a file meanwhile and written back when the deck comes off
+# air, so the next deck, and Keynote used by hand, find the layout that was there. The same goes for a layout
+# that is saved during a show: from that press on it is that deck's, and Keynote gets back the one the show
+# started with.
+
+_read_keynote_view = keynote_screens.read_view
+_write_keynote_view = keynote_screens.write_view
+
+
+def _keynote_own_file() -> str:
+    from paths import app_data_dir
+    return os.path.join(app_data_dir(), "keynote_own_view.json")
+
+
+def _has_presenter_display(out, pres) -> bool:
+    return bool(_presenter_view and out is not None and pres is not None and pres != out)
+
+
+def _give_keynote_its_own() -> None:
+    """Write Keynote's own layout back, if a deck's is in Keynote. Worker thread."""
+    path = _keynote_own_file()
+    own = keynote_screens.pending_own(path)
+    if own is None:
+        return
+    try:
+        _write_keynote_view(own)
+        keynote_screens.forget_own(path)
+    except Exception as exc:                                       # noqa: BLE001
+        print(f"[player] Keynote's own presenter display was not given back: {exc}")   # the file stays
+
+
+def _keynote_layout_for_show(view: Optional[dict]) -> None:
+    """Before a Keynote show starts: *view* is the deck's saved layout, or None. Never stops the show."""
+    global _keynote_own
+    _keynote_own = None
+    _give_keynote_its_own()                    # left there by a SlideQueue that was cut short in a show
+    path = _keynote_own_file()
+    try:
+        _keynote_own = _read_keynote_view()    # also what a Save view during this show gives back afterwards
+        if view:
+            keynote_screens.remember_own(path, _keynote_own)
+            _write_keynote_view(view)
+    except Exception as exc:                                       # noqa: BLE001
+        if keynote_screens.pending_own(path) is not None and view:
+            keynote_screens.forget_own(path)   # nothing was put in Keynote: nothing to give back
+        if not view:
+            print(f"[player] Keynote's presenter display not read: {exc}")
+        elif isinstance(exc, keynote_screens.NeedsFullDiskAccess):
+            _notice(str(exc))
+        else:
+            _notice(f"Keynote's presenter display was not set: {exc}")
 
 
 def _slides_window(wins: list, out, pres):
@@ -315,6 +388,19 @@ def _place_and_check(deck, out, pres) -> None:
     note = mac_decks.check_placement(_slides_window(wins, out, pres), out, _all_monitors)
     if note:
         _notice(note)
+
+
+def _fill_screen(deck, screen: tuple) -> bool:
+    """PowerPoint's show without Presenter View plays in a window: put it on the Output screen, full screen
+    (1.16.0). False, with a notice, when that did not work; the show plays either way."""
+    try:
+        if deck.fill(screen):
+            return True
+        _notice("PowerPoint's show is in a window: it could not be made full screen")
+    except Exception as exc:                                       # noqa: BLE001
+        why = user_message(exc, "PowerPoint") if isinstance(exc, ScriptError) else str(exc)
+        _notice(f"PowerPoint's show is in a window: {why}")
+    return False
 
 
 def _wait_view(deck, cancelled) -> Optional[dict]:
@@ -361,7 +447,7 @@ def _show_view(deck, view: Optional[dict], cancelled) -> None:
 
 
 def _open_deck(item, gen: int, view: Optional[dict] = None) -> None:
-    global _deck
+    global _deck, _deck_path, _over_polls
     path, kind = item.path_or_url, item.item_type
     keynote = kind == "key" or _pptx_app == "keynote"
     bundle = KEYNOTE_ID if keynote else POWERPOINT_ID
@@ -377,21 +463,27 @@ def _open_deck(item, gen: int, view: Optional[dict] = None) -> None:
         return
     _close_deck()
     out, pres = _screens()
+    access = True
     if keynote and out is not None:
         try:
             _write_keynote_map(*keynote_screens.targets(out.screen_id, pres.screen_id, _presenter_view))
         except keynote_screens.NeedsFullDiskAccess as exc:
             _notice(str(exc))                                      # the show still plays, on Keynote's own screens
+            access = False                                         # and its layout is behind the same door
         except Exception as exc:                                   # noqa: BLE001
             _notice(f"Keynote's screens could not be set: {exc}")
+    if keynote and access and _has_presenter_display(out, pres):
+        _keynote_layout_for_show(view)
     deck = _make_deck(bundle)
     _deck = deck
+    alone = not keynote and not _presenter_view        # PowerPoint without Presenter View: a show in a window
     try:
         deck.open(path, cancelled)
-        pos = deck.start(cancelled)
+        pos = deck.start_alone(cancelled) if alone else deck.start(cancelled)
         if cancelled():
             raise OpenCancelled()
-        _place_and_check(deck, out, pres)
+        if not alone or _fill_screen(deck, _rect(out, _out)):
+            _place_and_check(deck, out, pres)
     except OpenCancelled:
         _close_deck()
         return
@@ -406,6 +498,7 @@ def _open_deck(item, gen: int, view: Optional[dict] = None) -> None:
     if cancelled():
         _close_deck()
         return
+    _deck_path, _over_polls = path, 0
     _emit("open_done", item_type=kind, path=path)
     _emit("slide", current=pos.current, count=pos.count)
     if not keynote and _presenter_view:
@@ -446,7 +539,23 @@ def open_item(item: "PlaylistItem", on_pdf_closed=None, view: Optional[dict] = N
     if item.item_type in ("pptx", "key"):
         _enqueue(lambda: _open_deck(item, gen, view))
     elif item.item_type == "url":
-        threading.Thread(target=_open_url, args=(item.path_or_url, gen), name="url-open", daemon=True).start()
+        threading.Thread(target=_open_url, args=(item.path_or_url, gen, view), name="url-open",
+                         daemon=True).start()
+    elif item.item_type in ("html", "link"):
+        # 1.16.0, as on Windows: a page on this Mac, or a link file: shown, turned and closed like any web deck
+        _current_type = "url"
+        if item.item_type == "html":
+            where = pathlib.Path(item.path_or_url).resolve().as_uri()
+        else:
+            import web_decks
+            where = web_decks.link_in_file(item.path_or_url)
+        if where is None:
+            _emit("open_failed", item_type="url", path=item.path_or_url,
+                  error=f"No web address in the link file {os.path.basename(item.path_or_url)}")
+        else:
+            # a link file keeps its Google notes window's view; a page on this Mac has none
+            threading.Thread(target=_open_url, args=(where, gen, view if item.item_type == "link" else None),
+                             name="url-open", daemon=True).start()
     elif item.item_type == "pdf":
         _open_pdf(item.path_or_url, on_closed=on_pdf_closed, view=view)
     else:
@@ -469,12 +578,12 @@ def close_current() -> None:
 
 def close_pdf() -> None:
     global _pdf_viewer
-    if _pdf_viewer is not None:
+    viewer, _pdf_viewer = _pdf_viewer, None     # taken out first: a window still here when it closes closed itself
+    if viewer is not None:
         try:
-            _pdf_viewer.close()
+            viewer.close()
         except Exception:                                          # noqa: BLE001
             pass
-        _pdf_viewer = None
 
 
 def slide_next() -> None:
@@ -524,7 +633,7 @@ def warm_up_slides_browser() -> None:
     if _chrome_version() is None:
         return
     with _url_lock:
-        if _slides is None:
+        if _slides is None and not _signing_in:
             try:
                 _slides = _make_slides()
                 print("[player] browser warmed up")
@@ -533,13 +642,16 @@ def warm_up_slides_browser() -> None:
                 _slides = None
 
 
-def _open_url(url: str, gen: Optional[int] = None) -> None:
+def _open_url(url: str, gen: Optional[int] = None, view: Optional[dict] = None) -> None:
     """Show *url* full screen on the Output screen (a Slides deck with Google's presenter view on the Presenter
-    screen). Blocks: run it on a thread."""
+    screen, set to the deck's saved *view*: 1.16.0). Blocks: run it on a thread."""
     global _slides
     shown = mac_slides.normalise_url(url)
     if _chrome_version() is None:
         _emit("open_failed", item_type="url", path=shown, error="Google Chrome is not installed")
+        return
+    if _signing_in:                                    # Chrome can't run two browsers on one profile
+        _emit("open_failed", item_type="url", path=shown, error=SIGN_IN_OPEN)
         return
     with _url_lock:
         out, pres = _screens()
@@ -548,6 +660,12 @@ def _open_url(url: str, gen: Optional[int] = None) -> None:
                 if _slides is None:
                     _slides = _make_slides()
                 _slides.start(url, _rect(out, _out), _rect(pres, _pres), _presenter_view)
+                if view and _slides.notes_open:          # after the slide is on the output; never stops the deck
+                    try:
+                        if not _slides.apply_view(view):
+                            print(f"[player] Slides: the saved view was not fully reached ({view})")
+                    except Exception as exc:                       # noqa: BLE001
+                        print(f"[player] Slides: the saved view was not applied: {exc}")
                 break
             except Exception as exc:                               # noqa: BLE001
                 print(f"[player] URL open failed (try {attempt}): {exc}")
@@ -621,7 +739,7 @@ def _open_pdf(path: str, on_closed=None, view: Optional[dict] = None) -> None:
         presenter_view=_presenter_view,
         all_monitors=_all_monitors,
         presenter_x=_pres[0], presenter_y=_pres[1], presenter_w=_pres[2], presenter_h=_pres[3],
-        on_closed=on_closed,
+        on_closed=lambda: _pdf_closed(viewer, str(path), on_closed),
         on_page=_on_pdf_page,
         view=view,
         fade=_pdf_fade,
@@ -640,13 +758,25 @@ def _open_pdf(path: str, on_closed=None, view: Optional[dict] = None) -> None:
         _emit("slide", current=viewer.current_page, count=viewer.page_count)
         return
     error = error or (f"could not open PDF: {viewer.open_error}" if viewer.open_error else "could not open PDF")
+    if _pdf_viewer is viewer:
+        _pdf_viewer = None
     try:
         viewer.close()                          # nothing of it stays on a screen
     except Exception:                                              # noqa: BLE001
         pass
+    _emit("open_failed", item_type="pdf", path=str(path), error=error)
+
+
+def _pdf_closed(viewer, path: str, then=None) -> None:
+    """The PDF window has closed. Still the one on air: it closed itself (Esc in it), and the core is told
+    that the show ended. SlideQueue's own closes take the window out of _pdf_viewer first. Main thread.
+    (Same as player.py.)"""
+    global _pdf_viewer
     if _pdf_viewer is viewer:
         _pdf_viewer = None
-    _emit("open_failed", item_type="pdf", path=str(path), error=error)
+        _emit("show_ended", item_type="pdf", path=path)
+    if then is not None:
+        then()
 
 
 # ── Presenter View per deck (player.py's interface) ────────────────────────────────
@@ -665,22 +795,26 @@ def panes_wanted() -> str:
 
 
 def notes_open() -> bool:
-    """Whether the deck on the screen has notes on the presenter screen that Save view can read: on a Mac
-    only a PDF with its presenter screen. Any thread."""
+    """Whether the deck on the screen has its notes on the presenter screen, to be saved: Google's notes
+    window for a web deck (1.16.0), the whole presenter screen for a PDF. Any thread."""
     if _current_type == "pdf":
         viewer = _pdf_viewer
         return bool(viewer is not None and viewer.has_presenter_screen())
+    if _current_type == "url":
+        slides = _slides
+        return bool(slides is not None and slides.notes_open)
     return False
 
 
 def save_view(name: str) -> None:
     """Save the Presenter View of the deck on air, under *name*. The result comes as a "view_saved" event
-    (see player.py). A PDF's and PowerPoint's are read; for Keynote and a web deck the event says it is not
-    on the Mac yet."""
-    if _current_type == "pptx":
+    (see player.py): PowerPoint's Presenter View, Keynote's presenter display, Google's notes window or the
+    PDF presenter screen, whichever the deck on air has."""
+    if _current_type in ("pptx", "key"):
         _enqueue(lambda: _do_save_deck_view(name))                # the deck is the worker's
     elif _current_type != "pdf":
-        _emit("view_saved", name=name, text=None, error=SAVE_VIEW_NOT_HERE)
+        threading.Thread(target=_do_save_web_view, args=(name, _slide_gen), name="save-web-view",
+                         daemon=True).start()
     elif threading.current_thread() is threading.main_thread() or _root_ref is None:
         _do_save_pdf_view(name)
     else:
@@ -690,8 +824,8 @@ def save_view(name: str) -> None:
 def _do_save_deck_view(name: str) -> None:
     """PowerPoint's Presenter View as it is at the press: both dividers and the notes size. Worker thread."""
     d = _deck
-    if d is not None and d.bundle_id != POWERPOINT_ID:            # a PowerPoint file playing in Keynote
-        _emit("view_saved", name=name, text=None, error=SAVE_VIEW_NOT_HERE)
+    if d is not None and d.bundle_id == KEYNOTE_ID:               # a Keynote deck, or a PowerPoint file in Keynote
+        _do_save_keynote_view(name)
         return
     got, error = None, ""
     try:
@@ -701,6 +835,42 @@ def _do_save_deck_view(name: str) -> None:
     if got is None and not error:
         error = NO_PRESENTER_VIEW
     _emit("view_saved", name=name, text=None, error=error, mac=got)
+
+
+def _do_save_web_view(name: str, gen: int) -> None:
+    """Read Google's notes window of the deck on the screen. *gen*: _slide_gen at the press; the deck it was
+    pressed for must still be the one on the screen."""
+    got, error = None, ""
+    try:
+        with _url_lock:                      # not while a slide key is sent, or a deck is opened or parked
+            if gen != _slide_gen:
+                error = "The deck went off air before its view was read. Save again"
+            else:
+                got = _slides.read_view() if _slides is not None else None
+                if got is None:
+                    error = NOTES_CLOSED
+    except Exception as exc:                                       # noqa: BLE001
+        got, error = None, f"The speaker notes window did not answer ({str(exc)[:120]}). Save again"
+    _emit("view_saved", name=name, text=None, error=error, web=got)
+
+
+def _do_save_keynote_view(name: str) -> None:
+    """Keynote's presenter display layout as it is at the press (Keynote writes every change at once). From
+    here on it is this deck's: Keynote gets back the layout the show started with. Worker thread."""
+    out, pres = _screens()
+    got, error = None, ""
+    if not _has_presenter_display(out, pres):
+        error = KEYNOTE_ONE_SCREEN
+    else:
+        try:
+            got = _read_keynote_view()
+            path = _keynote_own_file()
+            if (_keynote_own is not None and got != _keynote_own
+                    and keynote_screens.pending_own(path) is None):
+                keynote_screens.remember_own(path, _keynote_own)
+        except Exception as exc:                                   # noqa: BLE001
+            got, error = None, str(exc)
+    _emit("view_saved", name=name, text=None, error=error, key=got)
 
 
 def _do_save_pdf_view(name: str) -> None:
@@ -718,22 +888,96 @@ def _do_save_pdf_view(name: str) -> None:
 # ── Windows-only parts of player.py's interface ────────────────────────────────
 # The clicker hook, Esc for a web deck and the Google sign-in window are not on the Mac yet: these answer so.
 
-def deck_handles_key(key: str) -> bool:
+def queue_holds(pptx_decks: int) -> None:
+    """On Windows PowerPoint is started as soon as a PowerPoint deck is in the queue (player.py). Not here: on
+    a Mac the deck may be Keynote's, and PowerPoint started by a script comes to the front."""
+
+
+def _handles_key(deck_type: str, key: str, front: str, pptx_app: str, web_in_front: bool,
+                 pdf_in_front: bool) -> bool:
+    """Whether the deck on screen is the program in front AND acts on *key* itself (clicker.py), so a clicker
+    press never counts twice. *front*: the bundle id of the program in front. PowerPoint and Keynote move on
+    the page keys and the arrows; the PDF window binds Left/Right/Space only, so a Page Down clicker never
+    moved a PDF."""
+    if deck_type == "pptx":
+        return front == (KEYNOTE_ID if pptx_app == "keynote" else POWERPOINT_ID)
+    if deck_type == "key":
+        return front == KEYNOTE_ID
+    if deck_type == "url":
+        return web_in_front
+    if deck_type == "pdf":
+        return pdf_in_front and key in ("right", "left")
     return False
+
+
+def _front_app() -> tuple:
+    """(bundle id, process id) of the program in front; ("", 0) when it cannot be told."""
+    try:
+        from AppKit import NSWorkspace
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        return (str(app.bundleIdentifier() or ""), int(app.processIdentifier())) if app is not None else ("", 0)
+    except Exception:                                              # noqa: BLE001
+        return "", 0
 
 
 def web_deck_in_front() -> bool:
-    return False
+    """Whether a web deck is on the output and its Chrome is the program in use (1.16.0)."""
+    slides = _slides
+    if _current_type != "url" or slides is None:
+        return False
+    pid = int(getattr(getattr(slides, "_d", None), "browser_pid", 0) or 0)
+    return bool(pid) and _front_app()[1] == pid
+
+
+def deck_handles_key(key: str) -> bool:
+    """Main thread. Whether the deck on screen is in front and acts on *key* itself: see _handles_key."""
+    kind = _current_type
+    if not kind:
+        return False
+    front, pid = _front_app()
+    pdf_in_front = False
+    if kind == "pdf" and pid == os.getpid():
+        try:
+            focus = _root_ref.focus_get() if _root_ref is not None else None
+            top = focus.winfo_toplevel() if focus is not None else None
+            v = _pdf_viewer
+            pdf_in_front = top is not None and top in (getattr(v, "_window", None),
+                                                       getattr(v, "_presenter_win", None))
+        except Exception:                                          # noqa: BLE001
+            pdf_in_front = False
+    return _handles_key(kind, key, front, _pptx_app, web_deck_in_front() if kind == "url" else False,
+                        pdf_in_front)
 
 
 def begin_sign_in() -> Optional[str]:
-    """Why the Google sign-in window can't open (None would mean it can)."""
-    return SIGN_IN_NOT_ON_MAC
+    """The Google sign-in window is about to open (1.16.0 on a Mac): SlideQueue's Chrome lets go of the
+    profile. Returns why not, or None."""
+    global _signing_in, _slides
+    with _url_lock:
+        if _signing_in:
+            return "The sign-in window is already open."
+        if _current_type == "url":
+            return "Clear the screen first: a Google Slides deck is on it."
+        _signing_in = True
+        if _slides is not None:
+            try:
+                _slides.quit()
+            except Exception as exc:                               # noqa: BLE001
+                print(f"[player] the Slides browser did not quit cleanly: {exc}")
+            _slides = None
+        return None
 
 
 def end_sign_in() -> None:
-    pass
+    global _signing_in
+    _signing_in = False
 
 
 def google_signed_in() -> bool:
-    return False
+    """Whether SlideQueue's Chrome profile holds a signed-in Google account."""
+    slides = _slides
+    try:
+        cookies = slides._d.execute_cdp_cmd("Network.getAllCookies", {})["cookies"]
+    except Exception:                                              # noqa: BLE001
+        return False
+    return any(c.get("name") == "SID" and str(c.get("domain", "")).endswith("google.com") for c in cookies)

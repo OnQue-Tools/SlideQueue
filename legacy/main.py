@@ -12,6 +12,18 @@ so that tkinter is never touched from a foreign thread.
 """
 from __future__ import annotations
 
+# 1.16.0, before anything else is loaded: Python starts helper processes of its own by running its program
+# again with arguments of its own, and in the built app that program is SlideQueue. The browser library
+# (undetected_chromedriver) makes a multiprocessing lock, so on a Mac Python starts its "resource tracker":
+#     SlideQueue -B -S -I -c "from multiprocessing.resource_tracker import main;main(6)"
+# SlideQueue did not look at the arguments and started as SlideQueue. While the app ran, that copy found the
+# one-copy lock taken and left; at Quit the lock had just been let go of, Python asked for its helper again
+# to clear the lock away, and that copy stayed: "I try to quit it and it's popping back up" (2026-12-27).
+# freeze_support() is where the app builder does the helper's work and exits (pyi_rth_multiprocessing);
+# from source it does nothing.
+import multiprocessing
+multiprocessing.freeze_support()
+
 import json
 import os
 import socket
@@ -24,6 +36,14 @@ import uuid
 if sys.platform == "win32":
     import ctypes
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("onque.slidequeue.1.0")
+    # 1.16.0: tell Windows now that SlideQueue handles each screen's scaling itself (per-monitor aware), before
+    # any window exists. Without this the window was built at 100 %, the NDI check (it loads dxcam, which makes
+    # this same call) switched the process over a moment later, and every widget of the window that had just
+    # appeared was resized: frozen for 2.4 to 4.7 s on a 3840x2400 screen at 150 % (measured 2026-12-27).
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:                                # noqa: BLE001  (an old Windows: as before)
+        pass
 
 # Shared modules (hotkey, pdf_viewer, monitors, paths) live in the parent SlideQueue
 # folder — make it importable so `python legacy/main.py` works from anywhere.
@@ -44,11 +64,13 @@ import single_instance
 import startup
 import ndi_output
 from hotkey import register as register_hotkey, register_escape, register_keys, unregister as unregister_hotkey
+from hotkey import active as hotkey_active, retry as hotkey_retry
 from clicker import Clicker
 from playlist import DeckState, Playlist
 from fleet import Fleet, parse_address
 from holding import MAX_BYTES, HoldingError, HoldingScreen, HoldingStore
 import deck_views
+import view_sync
 import display
 import i18n
 from remote_server import dispatch
@@ -69,7 +91,7 @@ _DEFAULT_OSC    = {"enabled": False, "host": "127.0.0.1", "port": 8000}
 _DEFAULT_NDI    = {"enabled": False, "presenter": False}   # 1.10.2: no screens to pick, see ndi_output.py
 # Other SlideQueues on the network: this PC's name, auto-find, the token to use with the others,
 # machines added by address, and which machines the window's "together" buttons also drive.
-_DEFAULT_MACHINES = {"id": "", "name": "", "find": True, "token": "", "added": [], "ticked": []}
+_DEFAULT_MACHINES = {"id": "", "name": "", "find": True, "token": "", "added": [], "ticked": [], "alone": False}
 
 
 def _load_config() -> dict:
@@ -137,12 +159,12 @@ class SlideQueueApp:
         def on_core_state(snap):
             self._ui.on_core_state(snap)
             self._holding_screen.update(snap.get("live_state"))
+            # 1.16.0, Windows: PowerPoint runs before the first PowerPoint deck is armed (player.queue_holds)
+            player.queue_holds(self._playlist.count("pptx"))
+            if MAC:                                    # a permission this queue needs is asked for now
+                self._look_at_permissions()
 
-        # Each deck keeps its Presenter View (1.11.0): the saved views, by presentation name, in the config.
-        self._shutting_down = False
-        if not isinstance(self._config.get("presenter_views"), dict):
-            self._config["presenter_views"] = {}
-        self._views = deck_views.Store(self._config["presenter_views"], lambda: _save_config(self._config))
+        self._make_views()
 
         # The one command core every transport (local UI / web / OSC) flows through.
         self.core = CommandCore(
@@ -176,6 +198,8 @@ class SlideQueueApp:
             views=self._views,
             save_view=player.save_view,
             notes_open=player.notes_open,
+            pptx_in_keynote=lambda: self._config.get("mac_pptx_app", "powerpoint") == "keynote",
+            alone=self.get_alone,
         )
 
         # The other SlideQueues on the network (found or added by address).
@@ -190,6 +214,8 @@ class SlideQueueApp:
             own_room_control=lambda: self.get_room_control()["enabled"],
             own_room=lambda: self.get_room()["key"],
             version=__version__,
+            alone=self.get_alone,
+            on_online=lambda mid: schedule(lambda: self._view_sync.joined(mid)),
         )
         self._ui.set_core(self.core)
 
@@ -229,6 +255,16 @@ class SlideQueueApp:
             at = time.monotonic()
             root.after(0, lambda: self._on_clicker(action, key, at))
         register_keys(Clicker(clicker_key).on_event)
+        if MAC:                                       # the keys are heard once Accessibility is given
+            self._watch_key_tap()
+            # 1.16.0 build 9: a macOS permission that the queue or the settings need and that is missing is
+            # asked for ahead of the show, with SlideQueue's own pop-up (mac_permissions.Asker says when).
+            import mac_permissions
+            self._perm_asker = mac_permissions.Asker(
+                states=mac_permissions.states, show=self._ask_permissions,
+                skipped=self._config.get("mac_permissions_skipped") or [])
+            if "--agent" not in sys.argv:             # started hidden at login: it asks when a deck is added
+                root.after(2500, self._look_at_permissions)
 
         # Bring up remote transports + folder watcher from saved config
         self._start_services()
@@ -515,7 +551,9 @@ class SlideQueueApp:
                                         display=self, room_files=self._room_files,
                                         room=lambda: {"enabled": self.get_room_control()["enabled"],
                                                       "key": self.get_room()["key"]},
-                                        set_room=self.set_room)
+                                        set_room=self.set_room,
+                                        alone=self.get_alone, set_alone=self.set_alone,
+                                        views=self._view_sync.take)
             self._remote.start()
             return {"ok": True, "running": True, "url": self._remote.url}
         except OSError as exc:
@@ -656,10 +694,56 @@ class SlideQueueApp:
         cfg["together"] = bool(on)
         self._on_config_changed({"machines": cfg})
 
+    def get_alone(self) -> bool:
+        """This machine works alone (1.16.0): it takes no command from another SlideQueue and sends none.
+        Kept in the settings, so it is as it was left after a restart. Any thread."""
+        return bool((self._config.get("machines") or {}).get("alone"))
+
+    def set_alone(self, on: bool) -> dict:
+        """Switch working alone, from the window, the web remote or Companion. Main thread. Nothing on air
+        changes: only which commands are taken and sent from now on."""
+        cfg = self.get_machines_config()
+        if bool(cfg.get("alone")) != bool(on):
+            cfg["alone"] = bool(on)
+            self._on_config_changed({"machines": cfg})
+            self.core.log("local", "this machine works alone: other machines no longer drive it, and it drives "
+                                   "none" if on else "this machine no longer works alone")
+            self.core.publish_state()
+        ui = getattr(self, "_ui", None)
+        if ui is not None:
+            ui.refresh_alone()
+        return {"ok": True, "alone": self.get_alone()}
+
     def set_ticked(self, mids: list) -> None:
         cfg = self.get_machines_config()
+        new = [m for m in mids if m not in cfg["ticked"]]
         cfg["ticked"] = list(mids)
         self._on_config_changed({"machines": cfg})
+        for mid in new:                           # 1.16.0: a machine that is ticked gets the saved views
+            self._view_sync.joined(mid)
+
+    def _make_views(self) -> None:
+        """Each deck keeps its Presenter View (1.11.0): the saved views, by presentation name, in the config.
+        Since 1.16.0 a view saved here goes to the machines ticked in the window (view_sync.py), so the backup
+        has it; while SlideQueue closes nothing is sent (it goes when the machines next meet)."""
+        self._shutting_down = False
+        if not isinstance(self._config.get("presenter_views"), dict):
+            self._config["presenter_views"] = {}
+
+        def log(message: str, level: str = "info") -> None:
+            self._schedule(lambda: self.core.log("system", message, level=level))
+
+        def saved(key: str) -> None:
+            if not self._shutting_down:
+                self._view_sync.saved(key)
+
+        self._views = deck_views.Store(self._config["presenter_views"], lambda: _save_config(self._config),
+                                       on_put=saved)
+        self._view_sync = view_sync.ViewSync(
+            self._views, lambda: getattr(self, "_fleet", None), ticked=self.get_ticked,
+            system="mac" if MAC else "windows", name=lambda: self.identity()["name"], log=log,
+            on_air=lambda: self.core.live_view_name(), names_here=lambda: self.core.view_names_here(),
+            changed=lambda: self.core.publish_state())
 
     def machines_send(self, targets: list, path: str, body: dict, done) -> None:
         """Send one command to several machines without blocking the window; `done(results)`
@@ -784,7 +868,7 @@ class SlideQueueApp:
 
     def _clicker_to_ticked(self, action: str) -> None:
         """The clicker press goes to the ticked SlideQueues as well, like a footer button does."""
-        if not self.get_together():
+        if not self.get_together() or self.get_alone():
             return
         fleet = getattr(self, "_fleet", None)
         if fleet is None:
@@ -800,8 +884,47 @@ class SlideQueueApp:
                 report(results)                       # a machine that refused or is unreachable: on the status line
         self.machines_send(targets, "/slide/next" if action == "next" else "/slide/prev", {}, done)
 
+    def _watch_key_tap(self) -> None:
+        """Mac, main thread: keys in other programs (Ctrl+Shift+N, the clicker, Esc) are heard only with the
+        Accessibility permission. It can be given while SlideQueue runs: look again every few seconds until
+        the keys are heard, so no restart is needed."""
+        if hotkey_active() or hotkey_retry():
+            return
+        self._ui.get_root().after(5000, self._watch_key_tap)
+
+    def _look_at_permissions(self) -> None:
+        """Mac, main thread: ask for what the queue and the settings need now, unless a deck is on air."""
+        asker = getattr(self, "_perm_asker", None)
+        if asker is None:
+            return
+        try:
+            asker.look([kind for kind in ("key", "pptx") if self._playlist.count(kind)],
+                       self._config.get("mac_pptx_app", "powerpoint"),
+                       ndi=bool((self._config.get("ndi") or {}).get("enabled")),
+                       live=bool(player.current_type()))
+        except Exception as exc:                      # noqa: BLE001  (asking must never stop the app)
+            print(f"[permissions] {exc}")
+
+    def _ask_permissions(self, keys: list) -> None:
+        import mac_permissions
+        self._ui.show_permissions(keys, ask=mac_permissions.ask, skip=self._skip_permissions,
+                                  states=mac_permissions.states)
+
+    def _skip_permissions(self, keys: list) -> None:
+        """"Don't ask again" in the pop-up: remembered in the settings. Settings › Permissions still has them."""
+        skipped = sorted(set(self._config.get("mac_permissions_skipped") or []) | set(keys))
+        self._on_config_changed({"mac_permissions_skipped": skipped})
+
+    def clicker_ready(self) -> bool:
+        """Whether keys in other programs are heard (on a Mac: Accessibility was given). For Settings."""
+        return bool(hotkey_active())
+
     def _on_escape(self) -> None:
         """Esc on a web deck clears the screen. Chrome ignores it in kiosk mode. Keyboard hook thread."""
+        if MAC:                                       # the tap's thread: the main thread asks who is in front
+            self._ui.get_root().after(
+                0, lambda: player.web_deck_in_front() and self.core.disarm(source="hotkey"))
+            return
         if player.web_deck_in_front():
             self._ui.get_root().after(0, lambda: self.core.disarm(source="hotkey"))
 
@@ -926,7 +1049,16 @@ class SlideQueueApp:
 INSTANCE_NAME = "OnQue.SlideQueue"
 
 
+def helper_start(argv: list, frozen: bool) -> bool:
+    """Whether this start of the built program is not SlideQueue being started, but something running "the
+    Python interpreter" (-c code, -m module), which in the built app is SlideQueue's own program. The helpers
+    Python itself starts are done at the top of this file; whatever else asks, it never gets a SlideQueue."""
+    return bool(frozen) and any(a in ("-c", "-m") for a in argv[1:])
+
+
 def main() -> None:
+    if helper_start(sys.argv, getattr(sys, "frozen", False)):
+        return
     # One copy per PC: a second start shows the running copy's window instead (single_instance.py).
     inst = single_instance.acquire(INSTANCE_NAME)
     if inst is None:

@@ -162,6 +162,10 @@ class Playlist:
     def __len__(self) -> int:
         return len(self._items)
 
+    def count(self, item_type: str) -> int:
+        """How many decks of that type ("pptx", "pdf", ...) the queue holds."""
+        return sum(1 for item in self._items if item.item_type == item_type)
+
 
 
 

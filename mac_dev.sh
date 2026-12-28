@@ -164,7 +164,7 @@ $B/slidequeue-venv/bin/python -m pip install --quiet -r "$REQ"
 $B/slidequeue-venv/bin/python -c "import sys, tkinter; print('python', sys.version.split()[0], 'tk', tkinter.TkVersion)"
 mkdir -p $B/probe
 "$UVDIR/uv" run --quiet --no-project --with python-pptx \
-  python $B/slidequeue/mac/make_probe_deck.py $B/probe/probe.pptx   # each time: the deck follows its script
+  python $B/slidequeue/mac/make_probe_deck.py $B/probe/probe.pptx $B/probe/probe-rtl.pptx   # each time: the decks follow the script
 EOF
   push_identity
   ssh "$HOST" 'bash ~/onque-build/slidequeue/mac/make_gui_runner.sh'
@@ -231,9 +231,11 @@ EOF
 }
 
 build() {
-  local version dmg
+  local version build dmg
   version=$(sed -n 's/^__version__ *= *"\(.*\)".*/\1/p' "$HERE/legacy/version.py")
-  dmg=SlideQueue-$version-arm64.dmg
+  build=$(sed -n 's/^BUILD *= *\([0-9][0-9]*\).*/\1/p' "$HERE/legacy/version.py")
+  dmg=SlideQueue-$version-build$build-arm64.dmg
+  [ "$build" = 0 ] && dmg=SlideQueue-$version-arm64.dmg      # the published build: the version alone
   sync
   ssh "$HOST" "cd ~/$REMOTE && ~/$VENV/bin/python build_mac.py"
   mkdir -p "$HERE/installer_output"

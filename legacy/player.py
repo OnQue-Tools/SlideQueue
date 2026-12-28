@@ -48,6 +48,8 @@ _pdf_viewer: Optional[object] = None
 
 _pptx_app = None
 _pptx_presentation = None
+_pptx_path = ""                    # the deck that is open, as the core named it
+_pptx_ended_polls = 0              # idle polls in a row that found its show gone
 
 
 _pptx_queue: queue.Queue = queue.Queue()
@@ -240,12 +242,12 @@ def open_item(item: "PlaylistItem", on_pdf_closed=None, view: Optional[dict] = N
 def close_pdf() -> None:
     """Close the PDF viewer.  MUST be called from the main thread."""
     global _pdf_viewer
-    if _pdf_viewer is not None:
+    viewer, _pdf_viewer = _pdf_viewer, None     # taken out first: a window still here when it closes closed itself
+    if viewer is not None:
         try:
-            _pdf_viewer.close()
+            viewer.close()
         except Exception:
             pass
-        _pdf_viewer = None
 
 
 def close_pptx() -> None:
@@ -418,6 +420,10 @@ def shutdown(wait_s: float = 0.0) -> None:
     worker = _pptx_thread
     if _pv_busy:                   # the worker is sending notches: cut off half way it would leave Ctrl down
         wait_s = max(wait_s, _PV_QUIT_WAIT_S)
+    # 1.16.0: the worker is a daemon thread, so without a wait the process ended before PowerPoint was quit
+    # and PowerPoint stayed open, empty (seen 2026-12-27). There is a worker only if PowerPoint was asked for;
+    # the wait ends as soon as it has quit.
+    wait_s = max(wait_s, _PPTX_QUIT_WAIT_S)
     if wait_s > 0 and worker is not None:
         worker.join(wait_s)
 
@@ -442,12 +448,16 @@ def _enqueue_pptx(func) -> None:
 
 
 _PPTX_POLL_S = 0.25
+_PPTX_ENDED_POLLS = 3              # this many in a row (0.75 s) before the show counts as ended
+_PPTX_GONE = (-2147023174, -2147417848)    # RPC_S_SERVER_UNAVAILABLE, RPC_E_DISCONNECTED: quit or crashed
+_PPTX_QUIT_WAIT_S = 4.0            # how long closing SlideQueue waits for PowerPoint to quit, at most
 
 
 def _poll_pptx_slide() -> None:
     """Runs inside the pptx worker thread when it is idle. A clicker, the keyboard or a mouse
     click in PowerPoint moves the slide without SlideQueue knowing, so read the position and
     report it when it changed (the remote, the window and other machines show it)."""
+    global _pptx_ended_polls
     if _pptx_presentation is None or _current_type != "pptx":
         return
     gen = _slide_gen
@@ -455,9 +465,25 @@ def _poll_pptx_slide() -> None:
         view = _pptx_presentation.SlideShowWindow.View
         pos = (int(view.CurrentShowPosition), int(_pptx_presentation.Slides.Count))
     except Exception:
-        return                       # show ended, PowerPoint busy (dialog) or closing
+        # The show ended (Esc in it, a click past the last slide, the deck or PowerPoint closed), or
+        # PowerPoint is only busy (a dialog). 1.16.0: an ended show is told, so the deck is cleared and the
+        # background comes back; until then SlideQueue kept it LIVE over an empty Output.
+        _pptx_ended_polls = _pptx_ended_polls + 1 if _pptx_show_gone() else 0
+        if _pptx_ended_polls == _PPTX_ENDED_POLLS and gen == _slide_gen:
+            _emit("show_ended", item_type="pptx", path=_pptx_path)
+        return
+    _pptx_ended_polls = 0
     if gen == _slide_gen and pos != _live_slide:
         _emit("slide", current=pos[0], count=pos[1])
+
+
+def _pptx_show_gone() -> bool:
+    """True when PowerPoint itself says that no slide show runs, or is no longer there. False while it gives
+    no answer (a dialog is open, it is busy): then nothing is known, and nothing is done."""
+    try:
+        return int(_pptx_app.SlideShowWindows.Count) == 0
+    except Exception as exc:                                # noqa: BLE001
+        return getattr(exc, "hresult", None) in _PPTX_GONE
 
 
 def _pptx_worker_loop() -> None:
@@ -801,17 +827,14 @@ def _get_pptx_app():
 
 
 def prewarm_pptx() -> None:
-    """Launch PowerPoint hidden in the background so the FIRST deck opens fast too.
-    Best-effort; safe to call at startup even if the user never plays a .pptx."""
+    """Start PowerPoint in the background so the FIRST deck opens fast too (see queue_holds). Best effort: a
+    PC without PowerPoint just says so in the log. A PowerPoint started this way has no window; one that was
+    already running may be the operator's own, with their work in it, so its window is never touched here."""
     def _warm():
         try:
-            app = _get_pptx_app()
-            try:
-                app.Visible = False
-            except Exception:
-                pass
+            _get_pptx_app()
         except Exception as exc:
-            print(f"[player] pptx prewarm skipped: {exc}")
+            print(f"[player] PowerPoint was not started ahead of the first deck: {exc}")
     _enqueue_pptx(_warm)
 
 
@@ -1157,8 +1180,9 @@ def _collect_panes(name: str, before) -> None:
 
 def _open_pptx(path: str, view: Optional[dict] = None) -> None:
     import os
-    global _pptx_app, _pptx_presentation, _fresh_panes
+    global _pptx_app, _pptx_presentation, _fresh_panes, _pptx_path, _pptx_ended_polls
     _do_close_pptx()   # close any existing presentation first
+    _pptx_path, _pptx_ended_polls = str(path), 0
     fresh, _fresh_panes = _fresh_panes, None      # pane sizes that close has just collected, if any
     # Ensure absolute path with backslashes — required by PowerPoint COM
     abs_path = os.path.normpath(os.path.abspath(str(path)))
@@ -1236,6 +1260,24 @@ def _open_pptx(path: str, view: Optional[dict] = None) -> None:
         _emit("open_failed", item_type="pptx", path=str(path), error=str(exc))
 
 
+_warm_seen = 0                                  # PowerPoint decks in the queue at the last look
+
+
+def queue_holds(pptx_decks: int) -> None:
+    """The queue holds *pptx_decks* PowerPoint decks (told on every state the core publishes). When one comes
+    in, PowerPoint is started in the background, so that it is running by the time a deck is armed.
+
+    1.16.0. Measured on 2026-12-27 (two screens, Presenter View, a small deck): PowerPoint was started only
+    at the first Arm, and that deck had its slide on the output screen after 5.4 s and was LIVE after 9.5 s,
+    against 0.7 s and 2.6 s once PowerPoint ran. It is asked again for every further deck: if PowerPoint was
+    closed meanwhile it is started again, if it runs nothing happens."""
+    global _warm_seen
+    more = pptx_decks > _warm_seen
+    _warm_seen = pptx_decks
+    if more:
+        prewarm_pptx()
+
+
 def _do_close_pptx() -> None:
     global _pptx_app, _pptx_presentation, _panes_wanted
     # 1.11.0: a deck whose view was saved in this run gives its pane sizes now. PowerPoint writes them as the
@@ -1262,25 +1304,34 @@ def _do_close_pptx() -> None:
     if wanted:
         _collect_panes(wanted, before)
 
-    # Keep the PowerPoint process warm for the next deck instead of quitting it — a cold
-    # relaunch costs several seconds. Just hide the empty editor window; the held COM
-    # reference keeps the process alive. If the instance has died, drop the ref so the
-    # next open relaunches cleanly. (Full Quit happens only on app shutdown.)
+    # Keep the PowerPoint process warm for the next deck instead of quitting it: a cold relaunch costs
+    # seconds. The held COM reference keeps it. If the instance has died, drop the reference so the next open
+    # relaunches cleanly. (Full Quit happens only on app shutdown.)
+    #
+    # Until 1.16.0 build 6 the empty editor window was also hidden here (Visible = False). PowerPoint refuses
+    # that ("Hiding the application window is not allowed"), and the refusal was taken for a dead instance:
+    # the reference was dropped after every deck and before the first one. Dropped, a PowerPoint that has shown
+    # nothing yet quits (2.5 s) and the first deck started it again; one that has shown a deck stayed open,
+    # empty, after SlideQueue was closed. Measured 2026-12-27, see test_pptx_warm.py.
     if _pptx_app is not None:
         try:
-            if _pptx_app.Presentations.Count == 0:
-                _pptx_app.Visible = False
+            _ = _pptx_app.Presentations.Count       # liveness only
         except Exception:
             _pptx_app = None
 
 
 def _do_quit_pptx() -> None:
-    """Fully quit the warm PowerPoint instance — only on app shutdown."""
+    """Quit the warm PowerPoint instance, only on app shutdown, and only when nothing else is open in it:
+    there is one PowerPoint per PC, so a presentation the operator opened themselves is in this same one
+    (1.16.0; before, closing SlideQueue quit PowerPoint with whatever was open in it)."""
     global _pptx_app
     _do_close_pptx()
     if _pptx_app is not None:
         try:
-            _pptx_app.Quit()
+            if _pptx_app.Presentations.Count == 0:
+                _pptx_app.Quit()
+            else:
+                print("[player] PowerPoint is left running: another presentation is open in it")
         except Exception:
             pass
         _pptx_app = None
@@ -1467,6 +1518,10 @@ def _present_url(url: str, view: Optional[dict] = None) -> Optional[str]:
         notes_shown = web_decks.open_notes(d, notes)
         if not notes_shown:
             print("[player] Slides: no notes window appeared")
+    try:
+        web_decks.right_is_next(d)           # 1.16.0: Google's arrows in a right-to-left page; never stops the deck
+    except Exception as exc:
+        print(f"[player] Slides: the arrow keys were left as Google has them: {exc}")
     web_decks.place(d, output, "fullscreen")
     _focus_slides_window()
     _notes_up = bool(notes_shown)
@@ -1509,7 +1564,7 @@ def _open_pdf(path: str, on_closed=None, view: Optional[dict] = None) -> None:
         presenter_y=_notes_monitor_y,
         presenter_w=_notes_monitor_w,
         presenter_h=_notes_monitor_h,
-        on_closed=on_closed,
+        on_closed=lambda: _pdf_closed(viewer, str(path), on_closed),
         on_page=_on_pdf_page,
         view=view,
         fade=_pdf_fade,
@@ -1528,10 +1583,22 @@ def _open_pdf(path: str, on_closed=None, view: Optional[dict] = None) -> None:
         _emit("slide", current=viewer.current_page, count=viewer.page_count)
         return
     error = error or (f"could not open PDF: {viewer.open_error}" if viewer.open_error else "could not open PDF")
+    if _pdf_viewer is viewer:
+        _pdf_viewer = None
     try:
         viewer.close()                          # nothing of it stays on a screen
     except Exception:                           # noqa: BLE001
         pass
+    _emit("open_failed", item_type="pdf", path=str(path), error=error)
+
+
+def _pdf_closed(viewer, path: str, then=None) -> None:
+    """The PDF window has closed. Still the one on air: it closed itself (Esc in it), and the core is told
+    that the show ended (1.16.0: it kept the deck LIVE and the background hidden). SlideQueue's own closes
+    take the window out of _pdf_viewer first. Main thread."""
+    global _pdf_viewer
     if _pdf_viewer is viewer:
         _pdf_viewer = None
-    _emit("open_failed", item_type="pdf", path=str(path), error=error)
+        _emit("show_ended", item_type="pdf", path=path)
+    if then is not None:
+        then()

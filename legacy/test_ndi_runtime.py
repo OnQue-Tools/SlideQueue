@@ -71,6 +71,9 @@ def test_runtime_installed_after_slidequeue_started_is_found_in_the_registry():
 
 
 def test_runtime_is_found_in_ndis_usual_folders_as_a_last_resort():
+    if os.name != "nt":                         # the folders are joined the way Windows writes a path
+        print("   NOT RUN: Windows paths (a Mac's runtime is looked for by ndi_mac.py, see test_ndi_mac.py)")
+        return
     got = N.runtime_dir(env={"ProgramFiles": r"C:\Program Files"}, registry=lambda: None, isfile=_isfile(REDIST))
     assert got == REDIST, got
 
@@ -192,12 +195,22 @@ def test_the_settings_page_says_where_the_runtime_comes_from():
     assert "NDI Tools" in N.NO_RUNTIME_LINE and "{url}" in N.NO_RUNTIME_LINE
     assert "does not include NDI" in N.RUNTIME_NOTE
     assert N.RUNTIME_URL == "http://ndi.link/NDIRedistV6"          # NDI's own link, from its SDK header
-    assert "ndi_output.NO_RUNTIME_LINE" in ui and "ndi_output.RUNTIME_NOTE" in ui and "ndi_output.RUNTIME_URL" in ui
+    # 1.16.0: the page takes the three from runtime_texts(), which gives a PC's on a PC and a Mac's on a Mac
+    assert "ndi_output.runtime_texts()" in ui
+    was, N.MAC = N.MAC, False
+    try:
+        assert N.runtime_texts() == {"missing": N.NO_RUNTIME_LINE, "note": N.RUNTIME_NOTE, "url": N.RUNTIME_URL}
+    finally:
+        N.MAC = was
 
 
 def test_the_error_of_a_start_without_a_runtime_reads_as_a_sentence():
-    assert N.unavailable_text(N.NO_RUNTIME) == N.NO_RUNTIME_LINE.format(url=N.RUNTIME_URL)
-    assert N.unavailable_text("ImportError: x") == "NDI unavailable: ImportError: x"
+    was, N.MAC = N.MAC, False                   # a PC's sentence; a Mac's is in test_ndi_mac.py
+    try:
+        assert N.unavailable_text(N.NO_RUNTIME) == N.NO_RUNTIME_LINE.format(url=N.RUNTIME_URL)
+        assert N.unavailable_text("ImportError: x") == "NDI unavailable: ImportError: x"
+    finally:
+        N.MAC = was
 
 
 # ======================================================================
